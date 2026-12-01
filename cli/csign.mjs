@@ -299,7 +299,7 @@ async function cmdSign(o) {
       primaryType: 'SafeTx', domain: { chainId: String(b.chainId), verifyingContract: b.safe }, message: { ...s } };
     const tf = join(tmp, 'typed.json'); writeFileSync(tf, JSON.stringify(typed));
     // cast takes the first Ledger it finds. Check first that a connected one has the owner's address at this path, and say what each has if not.
-    if (w.kind === 'ledger' && await L.available()) { const d = await L.deviceFor(b.signer, ledgerPath(w)).catch((e) => stop(e.message)); await d.close(); const all = await L.devices(); for (const x of all) if (!x.error) await x.close(); if (all.length > 1) stop('more than one Ledger is connected. Leave only the one that holds ' + b.signer + ' plugged in: the signing program cannot choose between them.'); }
+    if (w.kind === 'ledger' && await L.available()) { const d = await L.deviceFor(b.signer, ledgerPath(w.raw)).catch((e) => stop(e.message)); await d.close(); const all = await L.devices(); for (const x of all) if (!x.error) await x.close(); if (all.length > 1) stop('more than one Ledger is connected. Leave only the one that holds ' + b.signer + ' plugged in: the signing program cannot choose between them.'); }
     try {
       const r = await runWithQr(rec, o, ['wallet', 'sign', ...w.args, '--data', '--from-file', tf], w);
       if (r.status !== 0) stop('not signed' + (r.stderr.trim() ? ':\n' + r.stderr.trim().split('\n').slice(-4).join('\n') : ''));
