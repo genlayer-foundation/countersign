@@ -1,9 +1,8 @@
 // Pins the built verifier on IPFS through Pinata and checks the result. Run after `npm run build`:
 //   PINATA_JWT=… node web/pin.mjs
 // The address is worked out locally first (web/ipfs-address.txt). The upload fails unless Pinata returns
-// exactly that address, and the files are then fetched back through public gateways and hashed.
+// exactly that address.
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { packFolder } from './ipfs.mjs';
@@ -29,22 +28,7 @@ const got = JSON.parse(text).IpfsHash;
 if (got !== cid) stop(`Pinata returned ${got}, expected ${cid}`);
 console.log(`pinned ${cid} (${(car.length / 1024).toFixed(0)} KB, ${files.length} files)`);
 
-// Fetch each file back through gateways Pinata does not run. A wrong file is an error; a gateway that has
-// not found the content yet is only reported, since that can take a while after the first upload.
-const want = Object.fromEntries(files.map((f) => [f, createHash('sha256').update(readFileSync(join(dir, f))).digest('hex')]));
-const gateways = [`https://${cid}.ipfs.dweb.link/`, `https://ipfs.io/ipfs/${cid}/`];
-let reached = false;
-for (let round = 0; round < 6 && !reached; round++) {
-  for (const g of gateways) {
-    try {
-      for (const f of files) {
-        const r = await fetch(g + f, { signal: AbortSignal.timeout(30000) }); if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`);
-        const h = createHash('sha256').update(Buffer.from(await r.arrayBuffer())).digest('hex');
-        if (h !== want[f]) stop(`${g}${f} is not the built file (${h})`);
-      }
-      console.log(`checked all ${files.length} files through ${g}`); reached = true; break;
-    } catch (e) { console.log(`   ${g} not yet: ${e.message}`); }
-  }
-  if (!reached) await new Promise((r) => setTimeout(r, 30000));
-}
-if (!reached) console.log('NOTE: pinned, but no public gateway served it yet. Try again later: ' + gateways[0]);
+// No fetch-back check: the public gateways (dweb.link, ipfs.io) now answer only browsers, where a script on the
+// page fetches and verifies the blocks. The equality above is the proof: Pinata built the folder from these
+// files and arrived at the address this build computed.
+console.log(`open in a browser: https://${cid}.ipfs.dweb.link/`);
