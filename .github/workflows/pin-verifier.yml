@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm ci --ignore-scripts --omit=optional
+      - run: npm ci --ignore-scripts
       - run: npm run build
       - name: The build must reproduce the committed hash and address
         run: git diff --exit-code -- web/page-hash.txt web/ipfs-address.txt
