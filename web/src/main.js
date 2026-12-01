@@ -281,11 +281,15 @@ function copyFooter(hash, state) {
 }
 async function pinCopy() {
   const sw = navigator.serviceWorker; let controlled = !!(sw && sw.controller); let accepted = false; let hash = null;
-  try { hash = controlled ? (await askWorker(sw.controller))?.hash : await sha256hex(await (await fetch('./', { cache: 'no-store' })).arrayBuffer()); } catch { /* offline first visit */ }
+  // Opened from an IPFS address, the page keeps no copy of its own: the address is a hash of the page, and the
+  // gateway's own worker holds the slot ours would use.
+  const onIpfs = /\.ip[fn]s\./.test(location.hostname);
+  try { hash = controlled && !onIpfs ? (await askWorker(sw.controller))?.hash : await sha256hex(await (await fetch('./', { cache: 'no-store' })).arrayBuffer()); } catch { /* offline first visit */ }
   const prev = store.get('cs.copy', null); const remember = () => store.set('cs.copy', { hash, since: new Date().toISOString() });
   if (hash && !prev) remember();
   else if (hash && prev.hash !== hash) notice('warn', 'This page is not the copy this phone used last time', ['Compare the new hash with the published one before relying on it.'],
     [['Last time', prev.hash], ['Now', hash]], { label: 'I compared it. Remember this copy.', run: () => { remember(); $('notice').hidden = true; } });
+  if (onIpfs) { copyFooter(hash, 'Opened from IPFS. This address is a hash of the page, so it can only ever show this page.'); return; }
   if (!sw) { copyFooter(hash, 'This browser cannot save a copy, so the page is fetched from the server every time.'); return; }
   copyFooter(hash, controlled ? 'Running from the copy saved on this phone.' : 'Saving a copy on this phone…');
   const offer = async (w) => {

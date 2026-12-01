@@ -70,6 +70,12 @@ Add the page to the home screen and open it only from that icon. On an iPhone th
 
 What this does not cover: the very first load on a phone, and a phone whose browser data was wiped. Both start from trust in the server.
 
+### The same page on IPFS
+
+Each build also works out the IPFS address of the verifier folder (`web/ipfs-address.txt`), and the release job pins that folder. An IPFS address is a hash of the contents, so it can only ever show that exact page: nobody who takes over the site, the domain or this repository can change what it serves. Open `https://<address>.ipfs.dweb.link/` on the phone and add it to the home screen. The gateway's own script fetches the pieces and checks them against the address in the browser.
+
+What changes there: the page keeps no saved copy of its own (the footer says it was opened from IPFS), a new verifier version is a new address you move to yourself, and the list of addresses the phone has checked starts empty at each new address. What you rely on instead of this site is the gateway that serves the checking script.
+
 ## Signers
 
 Signing other than on a Ledger goes through Foundry's `cast`, so any wallet it drives works: `--ledger` (default) or `--trezor` with `--path`, `--account`/`--keystore`, `--aws`, `--gcp`, `--turnkey`, `--interactive`. Raw keys and seed phrases on the command line are refused.

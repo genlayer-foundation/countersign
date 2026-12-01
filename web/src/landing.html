@@ -99,6 +99,7 @@ section>h2{font-size:1.45rem;letter-spacing:-.015em;font-weight:650;margin:0 0 1
 .two td:first-child{font-weight:600;width:28%}
 .two td:last-child{width:18%;color:var(--ok);font-weight:600}
 .model .wide ul{max-width:44rem}
+.ipfs{font-size:.84em;overflow-wrap:anywhere}
 @media (max-width:760px){.two thead{display:none}.two,.two tbody,.two tr,.two td{display:block;width:auto}.two td:first-child,.two td:last-child{width:auto}.two tr{border-top:1px solid var(--line);padding:.8rem 0}.two td{border:0;padding:.15rem 0}.two td:last-child::before{content:"Also needed: ";color:var(--mute);font-weight:400}}
 .who{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:28px 48px}
 .who li{border-top:1px solid var(--line);padding-top:.9rem}
@@ -250,7 +251,7 @@ footer a{color:var(--mute)}
         <tbody>
           <tr><td>The computer, the agent, <span class="mono">csign</span> or its npm package</td><td>The phone decodes what was really staged. The wrong call or address is there on its screen.</td><td>The phone</td></tr>
           <tr><td>An app front end</td><td>Nothing. None is in the path.</td><td>Not applicable</td></tr>
-          <tr><td>The verifier's server or domain</td><td>A new version of the page shows both hashes and waits for you. Assume the worst, a swapped page: it still cannot change what the wallet signs.</td><td>The computer</td></tr>
+          <tr><td>The verifier's server or domain</td><td>A new version of the page shows both hashes and waits for you. Assume the worst, a swapped page: it still cannot change what the wallet signs. Opened from its IPFS address, the page has no server of ours to take over.</td><td>The computer</td></tr>
           <tr><td>The phone</td><td>It can show you a false reading. The wallet still signs only the transaction the computer staged.</td><td>The computer</td></tr>
           <tr><td>A name lookup service</td><td>Argument names may be wrong, and each decode says where its names came from. The hash cannot change.</td><td>The computer and the phone</td></tr>
         </tbody>
@@ -262,6 +263,7 @@ footer a{color:var(--mute)}
         <li>It is one file with no outside code. Your phone saves it on first use and runs that copy from then on, offline too.</li>
         <li>The copy is saved only if it matches its published hash. The hash is at the bottom of the page and in the repository, and <span class="mono">npm run build</span> reproduces it.</li>
         <li>A new version shows both hashes and waits until you accept it.</li>
+        <li>Or open it from IPFS, where the address is a hash of the page and nobody, us included, can change what it shows: <a class="mono ipfs" href="https://__IPFS__.ipfs.dweb.link/">__IPFS__</a></li>
         <li>Or host it yourself. It is a single HTML file.</li>
       </ul>
     </div>

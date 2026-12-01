@@ -33,19 +33,19 @@ for (const f of ['manifest.webmanifest', 'icon-180.png', 'icon-512.png']) copyFi
 // Published next to the source so anyone can compare it with the hash the page shows.
 writeFileSync(join(here, 'page-hash.txt'), hash + '\n');
 
+// The verifier folder's IPFS address: a hash of its contents, published next to the page hash. web/pin.mjs uploads it.
+const ipfs = packFolder(verify);
+writeFileSync(join(here, 'ipfs-address.txt'), ipfs.cid + '\n');
+
 // The landing page. The QR code for the verifier's address is drawn here, so the page needs no script.
 const qr = QRCode.create(VERIFIER_URL, { errorCorrectionLevel: 'M' }).modules;
 let d = '';
 for (let y = 0; y < qr.size; y++) for (let x = 0; x < qr.size; x++) if (qr.data[y * qr.size + x]) d += `M${x} ${y}h1v1h-1z`;
 const qrSvg = `<svg viewBox="0 0 ${qr.size} ${qr.size}" role="img" aria-label="QR code for ${VERIFIER_URL}" shape-rendering="crispEdges"><path fill="#13201b" d="${d}"/></svg>`;
 const grid = EXAMPLE_HASH.match(/.{4}/g).map((g) => `<span>${g}</span>`).join('');
-const landing = readFileSync(join(here, 'src/landing.html'), 'utf8').replaceAll('__HASH_GRID__', grid).replace('__QR__', qrSvg);
+const landing = readFileSync(join(here, 'src/landing.html'), 'utf8').replaceAll('__IPFS__', ipfs.cid).replaceAll('__HASH_GRID__', grid).replace('__QR__', qrSvg);
 writeFileSync(join(dist, 'index.html'), landing);
 copyFileSync(join(here, 'src/root-sw.js'), join(dist, 'sw.js'));
-
-// The verifier folder's IPFS address: a hash of its contents, published next to the page hash. web/pin.mjs uploads it.
-const ipfs = packFolder(verify);
-writeFileSync(join(here, 'ipfs-address.txt'), ipfs.cid + '\n');
 
 console.log(`web/dist/verify/index.html  ${(html.length / 1024).toFixed(0)} KB  sha256 ${hash}`);
 console.log(`web/ipfs-address.txt        ${ipfs.cid}`);
