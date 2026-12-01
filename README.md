@@ -89,6 +89,8 @@ Tested once by hand (27 Nov 2026): phone camera scan, signing on a Ledger Stax a
 
 Tested once by hand (30 Nov 2026): a USDT transfer signed over the direct Ledger path on a Stax with Ethereum app 1.24.0, not published. The device showed the recipient, the amount and the transaction hash, and the hash equalled the one on the phone; the signed result equalled the staged transaction. A transfer of GEN, which Ledger does not list, was signed the same way with blind signing off: the device showed no token or amount, and a transaction hash equal to the phone's.
 
+The verifier page has been used from an iPhone home-screen icon for several days of scanning (Nov 2026) and kept working. Not checked on purpose there: the notice for a changed page, and what happens after the browser data is wiped.
+
 Signer support: Ledger by hand, keystore file by a scripted run; Trezor, cloud keys and `--interactive` are passed through to `cast` and have not been run.
 
 Not yet tested: a contract call other than a token transfer or approval on app 1.24.0 (the device should show the hash; if it does not, reject); Safe owner signatures on a device; `csign publish` for Safe signatures.
