@@ -21,7 +21,8 @@ a:focus-visible{outline:2px solid var(--ok);outline-offset:3px;border-radius:4px
 .mono{font-family:var(--mono);font-variant-ligatures:none}
 
 .top{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding-top:22px;padding-bottom:22px}
-.top .name{font-weight:650;letter-spacing:-.01em}
+.top .name{font-weight:650;letter-spacing:-.01em;display:flex;align-items:center}
+.mark{width:34px;height:24px;margin-right:.55rem;flex:none}
 .top nav{display:flex;gap:1.25rem;font-size:.92rem;align-items:center}
 .top nav a{color:var(--mute)}
 .top nav a.btn{color:var(--bg);padding:.5rem .9rem;border-radius:8px;white-space:nowrap}
@@ -132,7 +133,7 @@ footer a{color:var(--mute)}
 </head>
 <body>
 <header class="wrap top">
-  <span class="name">Countersign <span class="tag">alpha</span></span>
+  <span class="name"><svg class="mark" viewBox="17 27 66 46" aria-hidden="true"><circle cx="60" cy="50" r="20" fill="none" stroke="var(--ok)" stroke-width="6"/><circle cx="40" cy="50" r="20" fill="none" stroke="var(--ink)" stroke-width="6"/></svg>Countersign <span class="tag">alpha</span></span>
   <nav>
     <a class="sec" href="#why">Why</a>
     <a class="opt" href="#how">How it works</a>
