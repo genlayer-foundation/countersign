@@ -1,0 +1,27 @@
+name: Pin the verifier on IPFS
+
+# Builds the verifier, checks the build reproduces the committed page hash and IPFS address, uploads the folder
+# to Pinata and checks the files through public gateways. Runs when a release is published, or by hand.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci --ignore-scripts --omit=optional
+      - run: npm run build
+      - name: The build must reproduce the committed hash and address
+        run: git diff --exit-code -- web/page-hash.txt web/ipfs-address.txt
+      - run: node web/pin.mjs
+        env:
+          PINATA_JWT: ${{ secrets.PINATA_JWT }}

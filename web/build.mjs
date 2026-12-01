@@ -2,12 +2,14 @@
 //   verify/index.html  the verifier, one self-contained file: no network requests for code, fonts or styles
 //   index.html         the landing page: no scripts at all
 //   sw.js              removes the worker that earlier builds registered at the top of the site
+// and writes web/page-hash.txt and web/ipfs-address.txt, which are committed.
 import { build } from 'esbuild';
 import QRCode from 'qrcode';
 import { readFileSync, writeFileSync, mkdirSync, copyFileSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { packFolder } from './ipfs.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const VERIFIER_URL = 'https://countersign.genlayer.foundation/verify/';
 // The example on the landing page: the signing hash of a real unsigned transferOwnership call on Base with the addresses shown there.
@@ -38,5 +40,10 @@ const landing = readFileSync(join(here, 'src/landing.html'), 'utf8').replace('__
 writeFileSync(join(dist, 'index.html'), landing);
 copyFileSync(join(here, 'src/root-sw.js'), join(dist, 'sw.js'));
 
+// The verifier folder's IPFS address: a hash of its contents, published next to the page hash. web/pin.mjs uploads it.
+const ipfs = packFolder(verify);
+writeFileSync(join(here, 'ipfs-address.txt'), ipfs.cid + '\n');
+
 console.log(`web/dist/verify/index.html  ${(html.length / 1024).toFixed(0)} KB  sha256 ${hash}`);
+console.log(`web/ipfs-address.txt        ${ipfs.cid}`);
 console.log(`web/dist/index.html         ${(landing.length / 1024).toFixed(0)} KB  landing page`);

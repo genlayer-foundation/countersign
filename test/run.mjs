@@ -10,6 +10,7 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { recoverAddress, getAddress } from 'viem';
 import * as C from '../web/src/core.js';
 
@@ -227,6 +228,21 @@ if (dir) {
   const { existsSync } = await import('node:fs');
   const dist = new URL('../web/dist/verify/index.html', import.meta.url), pub = new URL('../web/page-hash.txt', import.meta.url);
   if (existsSync(dist)) ok(createHash('sha256').update(readFileSync(dist)).digest('hex') === readFileSync(pub, 'utf8').trim(), 'web/page-hash.txt equals the hash of the built page');
+}
+{
+  console.log('IPFS address of the verifier folder');
+  const { packFolder, cidText } = await import('../web/ipfs.mjs');
+  const { existsSync, mkdtempSync, writeFileSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+  // The empty folder has a well-known address; reaching it checks the node encoding, the hash and the text form.
+  const empty = mkdtempSync(join(tmpdir(), 'cs-ipfs-'));
+  ok(packFolder(empty).cid === 'bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354', 'an empty folder gets the known empty-folder address');
+  // A single small file is one raw block: its address is the SHA-256 of the file in IPFS notation.
+  const one = mkdtempSync(join(tmpdir(), 'cs-ipfs-')); writeFileSync(join(one, 'a.txt'), 'hello\n');
+  const car = packFolder(one).car; const digest = createHash('sha256').update('hello\n').digest();
+  ok(car.includes(Buffer.concat([Buffer.from([1, 0x55, 0x12, 0x20]), digest])), 'a small file is stored as one raw block named by its SHA-256');
+  ok(cidText(Buffer.concat([Buffer.from([1, 0x55, 0x12, 0x20]), digest])).startsWith('bafkrei'), 'raw block addresses read bafkrei…');
+  const dir = new URL('../web/dist/verify/', import.meta.url), pub = new URL('../web/ipfs-address.txt', import.meta.url);
+  if (existsSync(dir)) ok(packFolder(fileURLToPath(dir)).cid === readFileSync(pub, 'utf8').trim(), 'web/ipfs-address.txt equals the address of the built folder');
 }
 {
   console.log('Safe deployment: the factory call unpacks to the setup call');
