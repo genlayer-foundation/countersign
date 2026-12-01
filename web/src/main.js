@@ -276,7 +276,7 @@ function notice(kind, title, lines, hashes, action) {
   n.scrollIntoView({ block: 'start' });
 }
 function copyFooter(hash, state) {
-  const f = $('copy'); f.replaceChildren(el('div', '', `Countersign ${f.dataset.version}. ${state}`));
+  const f = $('copy'); f.replaceChildren(el('div', '', `Countersign verifier ${f.dataset.version}. ${state}`));
   if (hash) { f.append(el('div', '', 'Hash of this page. It should equal the published one:')); f.append(hexEl('0x' + hash)); f.append(hashLink()); }
 }
 async function pinCopy() {

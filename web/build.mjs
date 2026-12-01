@@ -17,7 +17,10 @@ const EXAMPLE_HASH = '40defafb76a02fa1cb679e5bbf3dfb2313fa31827830479b39839e0f6c
 
 const r = await build({ entryPoints: [join(here, 'src/main.js')], bundle: true, format: 'iife', minify: true, target: 'es2020', write: false, legalComments: 'none' });
 const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
-const version = JSON.parse(readFileSync(join(here, '../package.json'), 'utf8')).version;
+// The verifier has its own version (web/src/VERSION), raised only when the verifier's source changes. The package
+// version is deliberately kept out of the page, so a release of the command leaves the page, its hash and its
+// IPFS address as they were.
+const version = readFileSync(join(here, 'src/VERSION'), 'utf8').trim();
 const html = readFileSync(join(here, 'src/index.html'), 'utf8').replace('__VERSION__', version).replace('/*__BUNDLE__*/', () => js);
 const hash = createHash('sha256').update(html).digest('hex');
 const dist = join(here, 'dist'), verify = join(dist, 'verify');
@@ -36,7 +39,7 @@ let d = '';
 for (let y = 0; y < qr.size; y++) for (let x = 0; x < qr.size; x++) if (qr.data[y * qr.size + x]) d += `M${x} ${y}h1v1h-1z`;
 const qrSvg = `<svg viewBox="0 0 ${qr.size} ${qr.size}" role="img" aria-label="QR code for ${VERIFIER_URL}" shape-rendering="crispEdges"><path fill="#13201b" d="${d}"/></svg>`;
 const grid = EXAMPLE_HASH.match(/.{4}/g).map((g) => `<span>${g}</span>`).join('');
-const landing = readFileSync(join(here, 'src/landing.html'), 'utf8').replace('__VERSION__', version).replaceAll('__HASH_GRID__', grid).replace('__QR__', qrSvg);
+const landing = readFileSync(join(here, 'src/landing.html'), 'utf8').replaceAll('__HASH_GRID__', grid).replace('__QR__', qrSvg);
 writeFileSync(join(dist, 'index.html'), landing);
 copyFileSync(join(here, 'src/root-sw.js'), join(dist, 'sw.js'));
 
