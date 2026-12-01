@@ -72,7 +72,7 @@ What this does not cover: the very first load on a phone, and a phone whose brow
 
 Signing other than on a Ledger goes through Foundry's `cast`, so any wallet it drives works: `--ledger` (default) or `--trezor` with `--path`, `--account`/`--keystore`, `--aws`, `--gcp`, `--turnkey`, `--interactive`. Raw keys and seed phrases on the command line are refused.
 
-With a Ledger, transactions do not go through `cast`: `csign` talks to the device's Ethereum app over USB itself (`cli/ledger.mjs`, using `node-hid`). For a transfer or approval of a token on Ledger's list it first gives the device Ledger's signed description of that token, so the device shows the token, the amount and the recipient on its own screen. The device checks that description against Ledger's key; the computer cannot make one up. A token Ledger does not list (GEN, as of 30 Nov 2026) is signed as before, and the thing to match is the hash, which the Ethereum app shows for token calls only from version 1.24.0. `csign ledger` lists the connected devices with app version and address, and picks nothing: at signing, the device is chosen by the sender address. `--via-cast` signs through `cast` as before. Safe owner signatures still go through `cast`. Close Ledger Live first: only one program can hold the device.
+With a Ledger, transactions do not go through `cast`: `csign` talks to the device's Ethereum app over USB itself (`cli/ledger.mjs`, using `node-hid`). For a transfer or approval of a token on Ledger's list it first gives the device Ledger's signed description of that token, so the device shows the token, the amount and the recipient on its own screen. The device checks that description against Ledger's key; the computer cannot make one up. A token Ledger does not list (GEN, as of 30 Nov 2026) is signed as before, and the thing to match is the hash, which the Ethereum app shows for token calls only from version 1.24.0. `csign ledger` lists the connected devices with app version and address, and picks nothing: at signing, the device is chosen by the sender address. `--via-cast` signs through `cast` as before. Safe owner signatures still go through `cast`, which takes the first Ledger it finds: plug in only the one that holds the owner key (the tool checks this before signing). Close Ledger Live first: only one program can hold the device.
 
 The hash match needs a signer with its own screen. With a hardware wallet the QR and the device prompt appear together. With a key held by the computer or a cloud service there is nothing to compare against, so the tool shows the QR, waits for Enter, then signs.
 
@@ -91,9 +91,11 @@ Tested once by hand (30 Nov 2026): a USDT transfer signed over the direct Ledger
 
 The verifier page has been used from an iPhone home-screen icon for several days of scanning (Nov 2026) and kept working. Not checked on purpose there: the notice for a changed page, and what happens after the browser data is wiped.
 
+Tested once by hand (1 Dec 2026), Stax, Ethereum app 1.24.0: a Safe deployment (a factory call the device cannot decode) signed over the direct path and published on the GenLayer chain; and a Safe owner signature, signed as a typed message through `cast`, where the device showed a domain hash and a message hash equal to the phone's, and the tool kept the signature only after checking it came from the owner. A signature from the wrong Ledger was refused.
+
 Signer support: Ledger by hand, keystore file by a scripted run; Trezor, cloud keys and `--interactive` are passed through to `cast` and have not been run.
 
-Not yet tested: a contract call other than a token transfer or approval on app 1.24.0 (the device should show the hash; if it does not, reject); Safe owner signatures on a device; `csign publish` for Safe signatures.
+Not yet tested: `csign publish` for Safe signatures; `csign stage safe-exec` on a chain Safe's service does not cover.
 
 ## Limits
 
