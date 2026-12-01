@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 const here = dirname(fileURLToPath(import.meta.url));
 const VERIFIER_URL = 'https://countersign.genlayer.foundation/verify/';
-// The example on the landing page: the signing hash of a real unsigned transfer of 250 USDT to the address shown there.
-const EXAMPLE_HASH = '14d0769e4234d6da816b785f1553303ca77ec5f4405fdde12889ae861b1ab1ae';
+// The example on the landing page: the signing hash of a real unsigned transferOwnership call on Base with the addresses shown there.
+const EXAMPLE_HASH = '40defafb76a02fa1cb679e5bbf3dfb2313fa31827830479b39839e0f6cf39964';
 
 const r = await build({ entryPoints: [join(here, 'src/main.js')], bundle: true, format: 'iife', minify: true, target: 'es2020', write: false, legalComments: 'none' });
 const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
