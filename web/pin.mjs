@@ -16,12 +16,16 @@ const published = readFileSync(join(here, 'ipfs-address.txt'), 'utf8').trim();
 if (cid !== published) stop(`this build gives ${cid} but web/ipfs-address.txt says ${published}. Run the build and commit the result first.`);
 const version = JSON.parse(readFileSync(join(here, '../package.json'), 'utf8')).version;
 
+// Pinata's folder upload: every file is sent with its path under one folder name, and Pinata builds the folder.
+// (Sending our own archive would be simpler, but Pinata's free plan refuses archives.) The check below is what
+// matters: the address Pinata builds must equal the one worked out here.
 const form = new FormData();
-form.append('network', 'public'); form.append('car', 'true'); form.append('name', `countersign-verify-${version}`);
-form.append('file', new Blob([car], { type: 'application/vnd.ipld.car' }), `countersign-verify-${version}.car`);
-const res = await fetch('https://uploads.pinata.cloud/v3/files', { method: 'POST', headers: { Authorization: 'Bearer ' + jwt }, body: form });
+for (const f of files) form.append('file', new Blob([readFileSync(join(dir, f))]), `verify/${f}`);
+form.append('pinataOptions', JSON.stringify({ cidVersion: 1 }));
+form.append('pinataMetadata', JSON.stringify({ name: `countersign-verify-${version}` }));
+const res = await fetch('https://api.pinata.cloud/pinning/pinFileToIPFS', { method: 'POST', headers: { Authorization: 'Bearer ' + jwt }, body: form });
 const text = await res.text(); if (!res.ok) stop(`Pinata answered ${res.status}: ${text.slice(0, 300)}`);
-const got = JSON.parse(text).data?.cid;
+const got = JSON.parse(text).IpfsHash;
 if (got !== cid) stop(`Pinata returned ${got}, expected ${cid}`);
 console.log(`pinned ${cid} (${(car.length / 1024).toFixed(0)} KB, ${files.length} files)`);
 
