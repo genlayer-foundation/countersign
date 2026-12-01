@@ -38,7 +38,7 @@ It handles plain transactions, Safe owner signatures, and Safe executions (an ex
 ## Setup
 
 1. Install Node 20 or later and Foundry (`cast`).
-2. `npm install -g github:genlayer-foundation/countersign`. This gives you the `csign` command.
+2. `npm install -g csign`. This gives you the `csign` command.
 3. On your phone, open the verifier page, add it to the home screen, and from then on open it from that icon only. Address: https://countersign.genlayer.foundation/verify/ (built by Cloudflare Pages from this repository's `main` branch; `npm run build` prints the hash of the file it should be serving).
 4. On a Ledger: open the Ethereum app, go to Settings, and turn on the option to always show the transaction hash. Without it the device shows no hash for a transaction it cannot decode, and there is nothing to match. Use Ethereum app 1.24.0 or later: earlier versions left the hash out of token transfers and approvals.
 
