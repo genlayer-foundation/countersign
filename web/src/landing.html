@@ -93,14 +93,25 @@ section>h2{font-size:1.45rem;letter-spacing:-.015em;font-weight:650;margin:0 0 1
 .steps p{margin:0;color:var(--mute);font-size:.95rem}
 .steps code{font-family:var(--mono);font-size:.88em;color:var(--ink)}
 
-.two{width:100%;max-width:52rem;border-collapse:collapse;margin-top:1rem;font-size:.95rem}
-.two th{text-align:left;font-weight:600;font-size:.82rem;color:var(--mute);padding:0 1rem .5rem 0}
-.two td{vertical-align:top;padding:.75rem 1rem .75rem 0;border-top:1px solid var(--line)}
-.two td:first-child{font-weight:600;width:28%}
-.two td:last-child{width:18%;color:var(--ok);font-weight:600}
-.model .wide ul{max-width:44rem}
+.parts{display:grid;grid-template-columns:repeat(3,1fr);gap:16px 28px;margin:1.1rem 0 0;max-width:52rem}
+.parts dt{font-weight:650}.parts dd{margin:.15rem 0 0;color:var(--mute);font-size:.93rem}
+.model .cases{list-style:none;margin:1.25rem 0 0;padding:0;max-width:52rem}
+.cases li{display:grid;grid-template-columns:16.5rem 1fr 9.5rem;gap:8px 22px;align-items:center;padding:.85rem 0;border-top:1px solid var(--line);margin:0}
+.cases p{margin:0;max-width:none;font-size:.95rem}
+.trio{display:flex;gap:6px}
+.trio span{font-size:.82rem;font-weight:600;border-radius:7px;padding:.3rem .55rem;border:1px solid var(--line);white-space:nowrap}
+.trio .good{color:var(--ok);border-color:currentColor}
+.trio .bad{color:var(--bg);background:var(--bad);border-color:var(--bad)}
+.trio .plain{color:var(--mute)}
+.cases b{font-size:.86rem;font-weight:650;text-align:right}
+.cases .safe{color:var(--ok)}.cases .unsafe{color:var(--bad)}
+.ways{display:grid;grid-template-columns:1fr 1fr;gap:20px 40px;max-width:52rem;margin-top:.6rem}
+.ways h4{margin:0 0 .35rem;font-size:1rem;font-weight:650}
+.ways p{margin:.45rem 0 0;max-width:none}
+.model p.dim{color:var(--mute);font-size:.93rem;margin-top:.6rem}
+.model .wide>p.dim{margin-top:1.1rem;max-width:44rem}
 .ipfs{font-size:.84em;overflow-wrap:anywhere}
-@media (max-width:760px){.two thead{display:none}.two,.two tbody,.two tr,.two td{display:block;width:auto}.two td:first-child,.two td:last-child{width:auto}.two tr{border-top:1px solid var(--line);padding:.8rem 0}.two td{border:0;padding:.15rem 0}.two td:last-child::before{content:"Also needed: ";color:var(--mute);font-weight:400}}
+@media (max-width:760px){.parts,.ways{grid-template-columns:1fr}.cases li{grid-template-columns:1fr;gap:8px}.cases b{text-align:left}}
 .who{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:28px 48px}
 .who li{border-top:1px solid var(--line);padding-top:.9rem}
 .who h3{font-size:1.1rem;margin:0 0 .35rem;font-weight:650;letter-spacing:-.005em}
@@ -245,27 +256,51 @@ footer a{color:var(--mute)}
     </div>
     <div class="wide">
       <h3>It always takes two</h3>
-      <p>To get a bad transaction signed, an attacker needs the side that prepares it and the side that reads it, at the same moment. Then you still have to hold the button.</p>
-      <table class="two">
-        <thead><tr><th>If this is compromised</th><th>What happens</th><th>Also needed</th></tr></thead>
-        <tbody>
-          <tr><td>The computer, the agent, <span class="mono">csign</span> or its npm package</td><td>The phone decodes what was really staged. The wrong call or address is there on its screen.</td><td>The phone</td></tr>
-          <tr><td>An app front end</td><td>Nothing. None is in the path.</td><td>Not applicable</td></tr>
-          <tr><td>The verifier's server or domain</td><td>A new version of the page shows both hashes and waits for you. Assume the worst, a swapped page: it still cannot change what the wallet signs. Opened from its IPFS address, the page has no server of ours to take over.</td><td>The computer</td></tr>
-          <tr><td>The phone</td><td>It can show you a false reading. The wallet still signs only the transaction the computer staged.</td><td>The computer</td></tr>
-          <tr><td>A name lookup service</td><td>Argument names may be wrong, and each decode says where its names came from. The hash cannot change.</td><td>The computer and the phone</td></tr>
-        </tbody>
-      </table>
+      <p>Three parts are in play. Getting a bad transaction signed means compromising two of them at the same moment.</p>
+      <dl class="parts">
+        <div><dt>Computer</dt><dd>The machine, the agent, <span class="mono">csign</span> and its npm package, any app front end.</dd></div>
+        <div><dt>Phone</dt><dd>The phone, the verifier page, and the site or IPFS gateway that serves it.</dd></div>
+        <div><dt>Wallet</dt><dd>The hardware wallet: its key and its own screen.</dd></div>
+      </dl>
+      <ul class="cases">
+        <li>
+          <div class="trio"><span class="bad" aria-label="Computer compromised">&#x2715; Computer</span><span class="good" aria-label="Phone honest">&#x2713; Phone</span><span class="good" aria-label="Wallet honest">&#x2713; Wallet</span></div>
+          <p>The phone decodes what was really staged. The wrong call or address is on its screen, and you reject.</p>
+          <b class="safe">Nothing bad signed</b>
+        </li>
+        <li>
+          <div class="trio"><span class="good" aria-label="Computer honest">&#x2713; Computer</span><span class="bad" aria-label="Phone compromised">&#x2715; Phone</span><span class="good" aria-label="Wallet honest">&#x2713; Wallet</span></div>
+          <p>The phone can show you anything. The wallet still signs only the transaction the honest computer staged.</p>
+          <b class="safe">Nothing bad signed</b>
+        </li>
+        <li>
+          <div class="trio"><span class="bad" aria-label="Computer compromised">&#x2715; Computer</span><span class="bad" aria-label="Phone compromised">&#x2715; Phone</span><span class="good" aria-label="Wallet honest">&#x2713; Wallet</span></div>
+          <p>The phone lies to match what the computer staged, and the hashes agree. This is the one way through, and it takes both at once.</p>
+          <b class="unsafe">Not protected</b>
+        </li>
+        <li>
+          <div class="trio"><span class="plain">Computer</span><span class="plain">Phone</span><span class="bad" aria-label="Wallet compromised">&#x2715; Wallet</span></div>
+          <p>The key is gone, whatever you use to prepare or read a transaction.</p>
+          <b class="unsafe">Out of scope</b>
+        </li>
+      </ul>
     </div>
     <div class="wide">
-      <h3>The verifier keeps its own copy</h3>
-      <ul>
-        <li>It is one file with no outside code. Your phone saves it on first use and runs that copy from then on, offline too.</li>
-        <li>The copy is saved only if it matches its published hash. The hash is at the bottom of the page and in the repository, and <span class="mono">npm run build</span> reproduces it.</li>
-        <li>A new version shows both hashes and waits until you accept it.</li>
-        <li>Or open it from IPFS, where the address is a hash of the page and nobody, us included, can change what it shows: <a class="mono ipfs" href="https://__IPFS__.ipfs.dweb.link/">__IPFS__</a></li>
-        <li>Or host it yourself. It is a single HTML file.</li>
-      </ul>
+      <h3>Two ways to open the verifier</h3>
+      <div class="ways">
+        <div>
+          <h4>From this site</h4>
+          <p>The verifier is one file with no outside code. Your phone saves it on first use, only if it matches its published hash, and runs that copy from then on, offline too. A new version shows both hashes and waits for you.</p>
+          <p class="dim">The limit: a website cannot pin itself against its own server. Whoever controls this site, its domain or its repository could replace the page.</p>
+        </div>
+        <div>
+          <h4>From IPFS</h4>
+          <p>On IPFS the address is a hash of the page. That address can only ever show that exact page, and nobody, us included, can change what it serves. A new version is a new address, and you move to it when you choose.</p>
+          <p><a class="mono ipfs" href="https://__IPFS__.ipfs.dweb.link/">__IPFS__</a></p>
+          <p class="dim">The limit: your browser reaches IPFS through a gateway, which supplies the script that checks the page against the address.</p>
+        </div>
+      </div>
+      <p class="dim">Either way the page is only half of the pair. A swapped verifier can lie about what a transaction does. It cannot change what the wallet signs.</p>
     </div>
     <div class="wide limits">
       <p>It needs a wallet with its own screen that shows a hash. Signing on a Ledger has been run by hand; a Trezor goes through Foundry's <span class="mono">cast</span> and has not been run yet. The first load of the verifier on a phone trusts the server. The <a href="https://github.com/genlayer-foundation/countersign#security-model">security model</a> in the repository lists where it stops.</p>
