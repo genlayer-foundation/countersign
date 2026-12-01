@@ -61,7 +61,7 @@ The verifier page is the one piece everyone loads from one place, so it protects
 
 - On first use it saves a copy on the phone and from then on runs only that copy, with or without a network. The copy is saved only if it matches the hash it was published with.
 - When the server has a different version, the saved copy notices, shows both hashes, and keeps running until you accept the new one. The notice links to `web/page-hash.txt` in this repository, which holds the hash of the page built from that commit; `npm run build` reproduces it.
-- If the saved copy is ever replaced without your accepting it, the page says so.
+- If the saved copy is replaced without your accepting it while the page is open, the page says so. A server set on replacing it can still do so (it can serve a worker that takes over and reloads the page), so treat this as protection against quiet or accidental changes. What stops a swapped page from getting a bad transaction signed is the other half of the pair: it cannot change the bytes the wallet signs without the computer's help.
 - The hash of the running copy is always at the bottom of the page.
 - The verifier lives under `/verify/` and its hash covers that one file. The landing page at the top of the site is separate, runs no scripts and can change without changing the verifier.
 

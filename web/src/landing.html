@@ -93,6 +93,13 @@ section>h2{font-size:1.45rem;letter-spacing:-.015em;font-weight:650;margin:0 0 1
 .steps p{margin:0;color:var(--mute);font-size:.95rem}
 .steps code{font-family:var(--mono);font-size:.88em;color:var(--ink)}
 
+.two{width:100%;max-width:52rem;border-collapse:collapse;margin-top:1rem;font-size:.95rem}
+.two th{text-align:left;font-weight:600;font-size:.82rem;color:var(--mute);padding:0 1rem .5rem 0}
+.two td{vertical-align:top;padding:.75rem 1rem .75rem 0;border-top:1px solid var(--line)}
+.two td:first-child{font-weight:600;width:28%}
+.two td:last-child{width:18%;color:var(--ok);font-weight:600}
+.model .wide ul{max-width:44rem}
+@media (max-width:760px){.two thead{display:none}.two,.two tbody,.two tr,.two td{display:block;width:auto}.two td:first-child,.two td:last-child{width:auto}.two tr{border-top:1px solid var(--line);padding:.8rem 0}.two td{border:0;padding:.15rem 0}.two td:last-child::before{content:"Also needed: ";color:var(--mute);font-weight:400}}
 .who{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:28px 48px}
 .who li{border-top:1px solid var(--line);padding-top:.9rem}
 .who h3{font-size:1.1rem;margin:0 0 .35rem;font-weight:650;letter-spacing:-.005em}
@@ -128,7 +135,7 @@ footer a{color:var(--mute)}
   .scan{display:none}
 }
 @media (max-width:560px){.top nav a.opt,.top nav a.sec{display:none}}
-@media (max-width:420px){.steps{grid-template-columns:1fr}.top nav a.src{display:none}}
+@media (max-width:420px){.steps{grid-template-columns:1fr}.top nav a.src{display:none}.top nav a.btn{padding:.45rem .7rem;font-size:.86rem}.mark{width:28px;height:20px;margin-right:.4rem}}
 </style>
 </head>
 <body>
@@ -235,8 +242,31 @@ footer a{color:var(--mute)}
       <h3>Why it holds</h3>
       <p>The wallet signs exactly the bytes whose hash it displays. The phone shows what those bytes do and what their hash is. If the two hashes match, what you read on the phone is what gets signed, whatever the computer did. To cheat, an attacker has to control the computer and the phone at once.</p>
     </div>
+    <div class="wide">
+      <h3>It always takes two</h3>
+      <p>To get a bad transaction signed, an attacker needs the side that prepares it and the side that reads it, at the same moment. Then you still have to hold the button.</p>
+      <table class="two">
+        <thead><tr><th>If this is compromised</th><th>What happens</th><th>Also needed</th></tr></thead>
+        <tbody>
+          <tr><td>The computer, the agent, <span class="mono">csign</span> or its npm package</td><td>The phone decodes what was really staged. The wrong call or address is there on its screen.</td><td>The phone</td></tr>
+          <tr><td>An app front end</td><td>Nothing. None is in the path.</td><td>Not applicable</td></tr>
+          <tr><td>The verifier's server or domain</td><td>A new version of the page shows both hashes and waits for you. Assume the worst, a swapped page: it still cannot change what the wallet signs.</td><td>The computer</td></tr>
+          <tr><td>The phone</td><td>It can show you a false reading. The wallet still signs only the transaction the computer staged.</td><td>The computer</td></tr>
+          <tr><td>A name lookup service</td><td>Argument names may be wrong, and each decode says where its names came from. The hash cannot change.</td><td>The computer and the phone</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="wide">
+      <h3>The verifier keeps its own copy</h3>
+      <ul>
+        <li>It is one file with no outside code. Your phone saves it on first use and runs that copy from then on, offline too.</li>
+        <li>The copy is saved only if it matches its published hash. The hash is at the bottom of the page and in the repository, and <span class="mono">npm run build</span> reproduces it.</li>
+        <li>A new version shows both hashes and waits until you accept it.</li>
+        <li>Or host it yourself. It is a single HTML file.</li>
+      </ul>
+    </div>
     <div class="wide limits">
-      <p>It needs a wallet with its own screen that shows a hash. Signing on a Ledger has been run by hand; a Trezor goes through Foundry's <span class="mono">cast</span> and has not been run yet. The <a href="https://github.com/genlayer-foundation/countersign#security-model">security model</a> in the repository lists where it stops.</p>
+      <p>It needs a wallet with its own screen that shows a hash. Signing on a Ledger has been run by hand; a Trezor goes through Foundry's <span class="mono">cast</span> and has not been run yet. The first load of the verifier on a phone trusts the server. The <a href="https://github.com/genlayer-foundation/countersign#security-model">security model</a> in the repository lists where it stops.</p>
     </div>
   </div>
 </section>
