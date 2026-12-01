@@ -1,20 +1,42 @@
-// Builds the verifier into one self-contained HTML file: no network requests for code, fonts or styles.
+// Builds the site into web/dist:
+//   verify/index.html  the verifier, one self-contained file: no network requests for code, fonts or styles
+//   index.html         the landing page: no scripts at all
+//   sw.js              removes the worker that earlier builds registered at the top of the site
 import { build } from 'esbuild';
-import { readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import QRCode from 'qrcode';
+import { readFileSync, writeFileSync, mkdirSync, copyFileSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 const here = dirname(fileURLToPath(import.meta.url));
+const VERIFIER_URL = 'https://countersign.genlayer.foundation/verify/';
+// The example on the landing page: the signing hash of a real unsigned transfer of 250 USDT to the address shown there.
+const EXAMPLE_HASH = '14d0769e4234d6da816b785f1553303ca77ec5f4405fdde12889ae861b1ab1ae';
+
 const r = await build({ entryPoints: [join(here, 'src/main.js')], bundle: true, format: 'iife', minify: true, target: 'es2020', write: false, legalComments: 'none' });
 const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const version = JSON.parse(readFileSync(join(here, '../package.json'), 'utf8')).version;
 const html = readFileSync(join(here, 'src/index.html'), 'utf8').replace('__VERSION__', version).replace('/*__BUNDLE__*/', () => js);
 const hash = createHash('sha256').update(html).digest('hex');
-mkdirSync(join(here, 'dist'), { recursive: true });
-writeFileSync(join(here, 'dist/index.html'), html);
+const dist = join(here, 'dist'), verify = join(dist, 'verify');
+rmSync(dist, { recursive: true, force: true });
+mkdirSync(verify, { recursive: true });
+writeFileSync(join(verify, 'index.html'), html);
 // The service worker carries the page hash: it refuses to save a page that does not match, and a changed page means a changed worker.
-writeFileSync(join(here, 'dist/sw.js'), readFileSync(join(here, 'src/sw.js'), 'utf8').replace('__HASH__', hash).replace('__VERSION__', version));
-for (const f of ['manifest.webmanifest', 'icon-180.png', 'icon-512.png']) copyFileSync(join(here, 'src', f), join(here, 'dist', f));
+writeFileSync(join(verify, 'sw.js'), readFileSync(join(here, 'src/sw.js'), 'utf8').replace('__HASH__', hash).replace('__VERSION__', version));
+for (const f of ['manifest.webmanifest', 'icon-180.png', 'icon-512.png']) copyFileSync(join(here, 'src', f), join(verify, f));
 // Published next to the source so anyone can compare it with the hash the page shows.
 writeFileSync(join(here, 'page-hash.txt'), hash + '\n');
-console.log(`web/dist/index.html  ${(html.length / 1024).toFixed(0)} KB  sha256 ${hash}`);
+
+// The landing page. The QR code for the verifier's address is drawn here, so the page needs no script.
+const qr = QRCode.create(VERIFIER_URL, { errorCorrectionLevel: 'M' }).modules;
+let d = '';
+for (let y = 0; y < qr.size; y++) for (let x = 0; x < qr.size; x++) if (qr.data[y * qr.size + x]) d += `M${x} ${y}h1v1h-1z`;
+const qrSvg = `<svg viewBox="0 0 ${qr.size} ${qr.size}" role="img" aria-label="QR code for ${VERIFIER_URL}" shape-rendering="crispEdges"><path fill="#13201b" d="${d}"/></svg>`;
+const grid = EXAMPLE_HASH.match(/.{4}/g).map((g) => `<span>${g}</span>`).join('');
+const landing = readFileSync(join(here, 'src/landing.html'), 'utf8').replace('__VERSION__', version).replaceAll('__HASH_GRID__', grid).replace('__QR__', qrSvg);
+writeFileSync(join(dist, 'index.html'), landing);
+copyFileSync(join(here, 'src/root-sw.js'), join(dist, 'sw.js'));
+
+console.log(`web/dist/verify/index.html  ${(html.length / 1024).toFixed(0)} KB  sha256 ${hash}`);
+console.log(`web/dist/index.html         ${(landing.length / 1024).toFixed(0)} KB  landing page`);

@@ -225,7 +225,7 @@ if (dir) {
 {
   // The committed hash must be the hash of the page this source builds, or the link in the page points at a stale value.
   const { existsSync } = await import('node:fs');
-  const dist = new URL('../web/dist/index.html', import.meta.url), pub = new URL('../web/page-hash.txt', import.meta.url);
+  const dist = new URL('../web/dist/verify/index.html', import.meta.url), pub = new URL('../web/page-hash.txt', import.meta.url);
   if (existsSync(dist)) ok(createHash('sha256').update(readFileSync(dist)).digest('hex') === readFileSync(pub, 'utf8').trim(), 'web/page-hash.txt equals the hash of the built page');
 }
 {

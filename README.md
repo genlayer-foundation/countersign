@@ -10,7 +10,7 @@ A hardware wallet that cannot decode a call shows only a hash. A hash proves not
 
 1. **Stage** (`csign stage`, on the computer). Builds the transaction with every field fixed: nonce, gas limit, fees. Simulates it. Signs nothing.
 2. **Show** (`csign show`). Displays the raw transaction as an animated QR code. Only the transaction fields cross; a bundle carrying any other field is refused by the verifier, so no label or description from the computer can reach it.
-3. **Verify** (the page in `web/dist/index.html`, on a phone). Recomputes the hash with its own code, decodes the call and any batch inside it, shows every address in full, and remembers which addresses this phone has checked before.
+3. **Verify** (the page in `web/dist/verify/index.html`, on a phone). Recomputes the hash with its own code, decodes the call and any batch inside it, shows every address in full, and remembers which addresses this phone has checked before.
 4. **Sign** (`csign sign`). One flow: shows the QR while the Ledger waits with exactly the staged bytes; once approved on the device, keeps the result only if it equals the staged transaction field by field, and publishes it.
 
 It handles plain transactions, Safe owner signatures, and Safe executions (an execution is a plain transaction to the Safe; the verifier unpacks the Safe transaction inside it, recovers who signed, and shows both hashes).
@@ -39,13 +39,13 @@ It handles plain transactions, Safe owner signatures, and Safe executions (an ex
 
 1. Install Node 20 or later and Foundry (`cast`).
 2. `npm install -g github:genlayer-foundation/countersign`. This gives you the `csign` command.
-3. On your phone, open the verifier page, add it to the home screen, and from then on open it from that icon only. Address: https://countersign.genlayer.foundation/ (built by Cloudflare Pages from this repository's `main` branch; `npm run build` prints the hash of the file it should be serving).
+3. On your phone, open the verifier page, add it to the home screen, and from then on open it from that icon only. Address: https://countersign.genlayer.foundation/verify/ (built by Cloudflare Pages from this repository's `main` branch; `npm run build` prints the hash of the file it should be serving).
 4. On a Ledger: open the Ethereum app, go to Settings, and turn on the option to always show the transaction hash. Without it the device shows no hash for a transaction it cannot decode, and there is nothing to match. Use Ethereum app 1.24.0 or later: earlier versions left the hash out of token transfers and approvals.
 
 ## Use
 
 ```
-npm install && npm run build          # builds web/dist/index.html, one self-contained file
+npm install && npm run build          # builds web/dist: verify/index.html (the verifier, one self-contained file) and the landing page
 csign stage tx --chain base --from 0x… --to 0x… --path "m/44'/60'/1'/0/0" --sig 'transfer(address,uint256)' -- 0x… 1000000000000000000
 csign stage tx --chain base --from 0x… --path "m/44'/60'/1'/0/0" --create --code-file out/Hook.sol/Hook.json --sig 'constructor(address,uint256)' -- 0x… 5   # deploy a contract
 csign stage safe-exec --chain eth --from 0x… --path "…" <safeTxHash>
@@ -63,6 +63,7 @@ The verifier page is the one piece everyone loads from one place, so it protects
 - When the server has a different version, the saved copy notices, shows both hashes, and keeps running until you accept the new one. The notice links to `web/page-hash.txt` in this repository, which holds the hash of the page built from that commit; `npm run build` reproduces it.
 - If the saved copy is ever replaced without your accepting it, the page says so.
 - The hash of the running copy is always at the bottom of the page.
+- The verifier lives under `/verify/` and its hash covers that one file. The landing page at the top of the site is separate, runs no scripts and can change without changing the verifier.
 
 Add the page to the home screen and open it only from that icon. On an iPhone the home-screen copy has its own storage, is not cleared after a week without use, and holds your address names; a link someone sends you opens a different, empty copy where every address shows as new.
 

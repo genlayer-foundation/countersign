@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:">
+<title>Countersign</title>
+<meta name="description" content="Stage a transaction on one machine, read what it does on your phone, and match the hash on the hardware wallet.">
+<link rel="icon" href="verify/icon-180.png">
+<meta name="theme-color" content="#f2f4f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1513" media="(prefers-color-scheme: dark)">
+<style>
+:root{--bg:#f2f4f3;--ink:#13201b;--mute:#5b6a64;--line:#d3dad6;--panel:#ffffff;--ok:#0d5c49;--warn:#8a5200;--bad:#a1271c;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1513;--ink:#e3eae6;--mute:#93a39c;--line:#27322e;--panel:#161e1b;--ok:#6fcfb4;--warn:#e2ad5a;--bad:#f08a7d}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 var(--sans)}
+.wrap{max-width:62rem;margin:0 auto;padding:0 20px}
+a{color:var(--ok);text-underline-offset:3px}
+a:focus-visible{outline:2px solid var(--ok);outline-offset:3px;border-radius:4px}
+.mono{font-family:var(--mono);font-variant-ligatures:none}
+
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:1rem;padding-top:22px;padding-bottom:22px}
+.top .name{font-weight:650;letter-spacing:-.01em}
+.top nav{display:flex;gap:1.25rem;font-size:.92rem}
+.top nav a{color:var(--mute)}
+
+.hero{padding-top:clamp(2rem,7vw,5rem)}
+.hero h1{font-size:clamp(2.1rem,6vw,3.6rem);line-height:1.06;letter-spacing:-.025em;font-weight:650;margin:0;max-width:17ch;text-wrap:balance}
+.hero .lede{max-width:38rem;margin:1.4rem 0 0;color:var(--mute);font-size:1.08rem}
+.alpha{margin:1.1rem 0 0;font-size:.9rem;color:var(--warn);max-width:38rem}
+
+/* The mechanism: one computer that is not relied on, two screens that are. */
+.bench{margin-top:clamp(2.25rem,6vw,4rem);display:grid;grid-template-columns:1fr 1fr;gap:0 clamp(14px,3vw,28px)}
+.computer{grid-column:1/-1;border:1px dashed var(--line);border-radius:12px;padding:14px 16px;color:var(--mute);display:flex;flex-wrap:wrap;gap:.35rem 1.5rem;align-items:baseline;justify-content:space-between}
+.computer .cmd{font-size:.9rem;color:var(--ink);opacity:.75}
+.wire{color:var(--mute);font-size:.86rem;padding:10px 0 10px 18px;margin-left:22px;border-left:1px solid var(--line)}
+.screen{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px 18px;min-width:0}
+.screen h2{font-size:.9rem;font-weight:600;color:var(--mute);margin:0 0 .9rem}
+.screen dl{margin:0;display:grid;gap:.6rem}
+.screen dt{font-size:.82rem;color:var(--mute)}
+.screen dd{margin:0;overflow-wrap:anywhere}
+.fn{font-weight:650}
+.groups{display:flex;flex-wrap:wrap;gap:.1rem .5rem;font-size:.95rem}
+.hashgrid{display:grid;grid-template-columns:repeat(4,max-content);gap:.3rem .8rem;font-size:clamp(.95rem,2.1vw,1.2rem);font-weight:600;letter-spacing:.04em;margin-top:.15rem}
+.hashgrid span:nth-child(8n+5),.hashgrid span:nth-child(8n+6),.hashgrid span:nth-child(8n+7),.hashgrid span:nth-child(8n+8){color:var(--ok)}
+.hashrow{border-top:2px solid var(--ink);padding-top:.7rem;margin-top:.35rem}
+.screen{align-self:start}
+@media (min-width:761px){.wire.first{grid-area:2/1}.wire.second{grid-area:2/2}.phone{grid-area:3/1}.wallet{grid-area:3/2}.verdict{grid-row:4}}
+.verdict{grid-column:1/-1;margin:14px 0 0;font-size:.98rem}
+.verdict b{font-weight:650}
+
+.open{margin-top:clamp(2.25rem,6vw,3.5rem);display:flex;flex-wrap:wrap;gap:1.25rem 2rem;align-items:center}
+.btn{display:inline-block;border-radius:9px;padding:.85rem 1.3rem;background:var(--ink);color:var(--bg);font-weight:600;text-decoration:none}
+.btn:focus-visible{outline-offset:3px}
+.scan{display:flex;gap:.9rem;align-items:center;color:var(--mute);font-size:.92rem;max-width:22rem}
+.scan svg{flex:none;width:92px;height:92px;background:#fff;border-radius:8px;padding:7px}
+
+section{padding-top:clamp(3rem,8vw,5.5rem)}
+section>h2{font-size:1.45rem;letter-spacing:-.015em;font-weight:650;margin:0 0 1.25rem}
+.steps{list-style:none;counter-reset:s;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
+.steps li{counter-increment:s;border-top:1px solid var(--line);padding-top:.9rem}
+.steps li::before{content:counter(s);font-family:var(--mono);color:var(--mute);font-size:.9rem}
+.steps h3{font-size:1.05rem;margin:.2rem 0 .35rem;font-weight:650}
+.steps p{margin:0;color:var(--mute);font-size:.95rem}
+.steps code{font-family:var(--mono);font-size:.88em;color:var(--ink)}
+
+.model{display:grid;grid-template-columns:1fr 1fr;gap:28px 48px}
+.model h3{font-size:1.05rem;margin:0 0 .5rem;font-weight:650}
+.model ul{margin:0;padding-left:1.1rem}
+.model li{margin:.4rem 0}
+.model p{margin:0;max-width:34rem}
+.model .wide{grid-column:1/-1}
+.model .limits li{color:var(--mute)}
+
+.tested{margin:0;padding:0;list-style:none;max-width:46rem}
+.tested li{display:grid;grid-template-columns:7.5rem 1fr;gap:0 1rem;padding:.7rem 0;border-top:1px solid var(--line)}
+.tested time{font-family:var(--mono);font-size:.86rem;color:var(--mute);padding-top:.15rem}
+.after{color:var(--mute);max-width:46rem;margin:1rem 0 0;font-size:.95rem}
+
+pre{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;overflow-x:auto;font:.86rem/1.7 var(--mono);max-width:46rem}
+pre .c{color:var(--mute)}
+.setup{margin:0 0 1.25rem;padding-left:1.2rem;max-width:46rem}
+.setup li{margin:.45rem 0}
+.setup code{font-family:var(--mono);font-size:.88em}
+
+footer.wrap{margin-top:clamp(3rem,8vw,5.5rem);border-top:1px solid var(--line);padding-top:1.25rem;padding-bottom:3rem;color:var(--mute);font-size:.9rem;display:flex;flex-wrap:wrap;gap:.5rem 2rem;justify-content:space-between}
+footer p{margin:0}
+footer a{color:var(--mute)}
+
+@media (max-width:760px){
+  .bench{grid-template-columns:1fr}
+  .wire.second{margin-top:14px}
+  .steps{grid-template-columns:1fr 1fr}
+  .model{grid-template-columns:1fr}
+  .tested li{grid-template-columns:1fr}
+  .scan{display:none}
+}
+@media (max-width:420px){.steps{grid-template-columns:1fr}.top nav a.opt{display:none}}
+</style>
+</head>
+<body>
+<header class="wrap top">
+  <span class="name">Countersign</span>
+  <nav>
+    <a href="#how">How it works</a>
+    <a class="opt" href="#model">What you rely on</a>
+    <a href="https://github.com/genlayer-foundation/countersign">Source</a>
+  </nav>
+</header>
+
+<main class="wrap">
+<div class="hero">
+  <h1>Read the transaction on a second screen before you sign it.</h1>
+  <p class="lede">A hardware wallet that cannot decode a call shows only a hash. Countersign shows you, on your phone, what that hash stands for. It reaches the phone by a path that does not run through the computer asking for the signature.</p>
+  <p class="alpha">Alpha __VERSION__. Used on a handful of real transactions with one Ledger Stax, with no outside security review. Use it alongside your normal checks.</p>
+
+  <div class="bench" aria-label="Example: a transfer of 250 USDT, as each of the three machines shows it">
+    <div class="computer">
+      <span>The computer prepares the transaction. Nothing it prints is relied on.</span>
+      <span class="cmd mono">csign sign 9c41d2a07b3e</span>
+    </div>
+    <div class="wire first">By QR code: the raw transaction fields and nothing else</div>
+    <div class="screen phone">
+      <h2>Your phone</h2>
+      <dl>
+        <div><dt>Call</dt><dd class="mono fn">transfer</dd></div>
+        <div><dt>Amount</dt><dd>250 USDT</dd></div>
+        <div><dt>To</dt><dd class="mono groups"><span>0x</span><span>5290</span><span>8400</span><span>0985</span><span>2788</span><span>6E0F</span><span>7030</span><span>0698</span><span>57D2</span><span>E416</span><span>9EE7</span></dd></div>
+        <div class="hashrow"><dt>Hash to match</dt><dd class="mono hashgrid">__HASH_GRID__</dd></div>
+      </dl>
+    </div>
+    <div class="wire second">By USB: the same bytes</div>
+    <div class="screen wallet">
+      <h2>Your hardware wallet</h2>
+      <dl>
+        <div><dt>To</dt><dd class="mono groups"><span>0x</span><span>5290</span><span>8400</span><span>0985</span><span>2788</span><span>6E0F</span><span>7030</span><span>0698</span><span>57D2</span><span>E416</span><span>9EE7</span></dd></div>
+        <div><dt>Amount</dt><dd>USDT 250</dd></div>
+        <div class="hashrow"><dt>Transaction hash</dt><dd class="mono hashgrid">__HASH_GRID__</dd></div>
+      </dl>
+    </div>
+    <p class="verdict"><b>The same hash on both screens:</b> what you read on the phone is what gets signed. Any difference: reject on the device.</p>
+  </div>
+
+  <div class="open">
+    <a class="btn" href="verify/">Open the verifier</a>
+    <div class="scan">__QR__<span>The verifier is made for a phone. Scan this to open it there, then add it to the home screen.</span></div>
+  </div>
+</div>
+
+<section id="how">
+  <h2>How it works</h2>
+  <ol class="steps">
+    <li><h3>Stage</h3><p><code>csign stage</code> on the computer builds the transaction with every field fixed: nonce, gas limit, fees. It simulates it and signs nothing.</p></li>
+    <li><h3>Show</h3><p>The raw transaction appears as an animated QR code. A bundle carrying any label or description is refused by the phone.</p></li>
+    <li><h3>Verify</h3><p>The phone recomputes the hash with its own code, decodes the call and any batch inside it, and shows every address in full.</p></li>
+    <li><h3>Sign</h3><p>The wallet waits with exactly the staged bytes. Once you approve, the result is kept only if it equals the staged transaction field by field.</p></li>
+  </ol>
+  <p class="after">It handles plain transactions, contract deployments, Safe owner signatures and Safe executions. For a Safe execution the phone unpacks the Safe transaction inside, recovers who signed, and shows both hashes.</p>
+</section>
+
+<section id="model">
+  <h2>What you rely on</h2>
+  <div class="model">
+    <div>
+      <h3>Relied on</h3>
+      <ul>
+        <li>The hardware wallet: its key, and what its own screen shows.</li>
+        <li>The phone and the verifier page on it. The page computes the hash with code that shares nothing with the computer's.</li>
+        <li>Your own eyes on two screens.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Not relied on</h3>
+      <ul>
+        <li>The computer.</li>
+        <li>The agent or person who prepared the transaction.</li>
+        <li><span class="mono">csign</span> itself, and anything it prints.</li>
+      </ul>
+    </div>
+    <div class="wide">
+      <h3>Why it holds</h3>
+      <p>The wallet signs exactly the bytes whose hash it displays. The phone shows what those bytes do and what their hash is. If the two hashes match, what you read on the phone is what gets signed, whatever the computer did. To cheat, an attacker has to control the computer and the phone at once.</p>
+    </div>
+    <div class="wide limits">
+      <h3>Where it stops</h3>
+      <ul>
+        <li>The wallet shows no hash. On a Ledger, turn on the setting that always shows the transaction hash, and use Ethereum app 1.24.0 or later.</li>
+        <li>The key lives on the computer or in a cloud service. There is no second screen, so the phone is a reading aid against mistakes.</li>
+        <li>The phone decodes the call. It does not judge whether the call is a good idea, and it does not simulate what the contract will do.</li>
+        <li>The first load of the verifier on a phone trusts the server. After that the page keeps its own copy and warns before any change.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="tested">
+  <h2>What has been run on a real device</h2>
+  <ul class="tested">
+    <li><time datetime="2026-11-27">27 Nov 2026</time><span>Phone camera scan, signing on a Ledger Stax and publishing, for a token approval on Ethereum.</span></li>
+    <li><time datetime="2026-11-30">30 Nov 2026</time><span>A USDT transfer: the Stax showed the recipient, the amount and a transaction hash equal to the phone's. A transfer of a token Ledger does not list: the Stax showed a hash equal to the phone's.</span></li>
+    <li><time datetime="2026-12-01">1 Dec 2026</time><span>A Safe deployment, signed and published on the GenLayer chain. A Safe owner signature, where the Stax showed a domain hash and a message hash equal to the phone's.</span></li>
+  </ul>
+  <p class="after">The automated tests check the phone's hash against real signed transactions on Ethereum and Base and against real Safe executions. The <a href="https://github.com/genlayer-foundation/countersign#what-is-tested-and-what-is-not">full list</a>, including what has not been run, is in the repository.</p>
+</section>
+
+<section id="setup">
+  <h2>Set it up</h2>
+  <ol class="setup">
+    <li>Install Node 20 or later and Foundry.</li>
+    <li>Install the <code>csign</code> command with the first line below.</li>
+    <li>On your phone, open <a href="verify/">the verifier</a>, add it to the home screen, and from then on open it from that icon only.</li>
+    <li>On a Ledger, open the Ethereum app settings and turn on the option to always show the transaction hash.</li>
+  </ol>
+<pre><span class="c"># install</span>
+npm install -g github:genlayer-foundation/countersign
+
+<span class="c"># stage a token transfer on Base; nothing is signed</span>
+csign stage tx --chain base --from 0x… --to 0x… --path "m/44'/60'/0'/0/0" \
+  --sig 'transfer(address,uint256)' -- 0x… 1000000
+
+<span class="c"># QR code and wallet prompt together, then publish</span>
+csign sign &lt;id&gt;</pre>
+</section>
+</main>
+
+<footer class="wrap">
+  <p>Built by the GenLayer Foundation. MIT licence. <a href="https://github.com/genlayer-foundation/countersign">Source</a> and <a href="https://github.com/genlayer-foundation/countersign/security">private problem reports</a> on GitHub.</p>
+  <p>This page runs no scripts and loads nothing from elsewhere.</p>
+</footer>
+</body>
+</html>
