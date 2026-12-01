@@ -33,24 +33,43 @@ a:focus-visible{outline:2px solid var(--ok);outline-offset:3px;border-radius:4px
 .hero .lede code{font-family:var(--mono);font-size:.9em;color:var(--ink)}
 .name .tag{font-weight:500;font-size:.8rem;color:var(--warn);border:1px solid currentColor;border-radius:999px;padding:0 .5rem;margin-left:.35rem;letter-spacing:0}
 
-/* The mechanism: one computer that is not relied on, two screens that are. */
-.bench{margin-top:clamp(2rem,5vw,3rem);display:grid;grid-template-columns:1fr 1fr;gap:0 clamp(14px,3vw,28px)}
-.computer{grid-column:1/-1;border:1px dashed var(--line);border-radius:12px;padding:14px 16px;color:var(--mute);display:flex;flex-wrap:wrap;gap:.35rem 1.5rem;align-items:baseline;justify-content:space-between}
-.computer .cmd{font-size:.9rem;color:var(--ink);opacity:.75}
-.wire{color:var(--mute);font-size:.86rem;padding:10px 0 10px 18px;margin-left:22px;border-left:1px solid var(--line)}
-.screen{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px 18px;min-width:0}
-.screen h2{font-size:.9rem;font-weight:600;color:var(--mute);margin:0 0 .9rem}
-.screen dl{margin:0;display:grid;gap:.6rem}
-.screen dt{font-size:.82rem;color:var(--mute)}
-.screen dd{margin:0;overflow-wrap:anywhere}
+/* The mechanism: a terminal that is not relied on, and two screens that are. */
+.bench{margin-top:clamp(2.25rem,5vw,3.5rem);display:grid;grid-template-columns:1fr 64px 1fr;max-width:50rem}
+.term{grid-column:1/-1;border:1px dashed var(--line);border-radius:12px;overflow:hidden}
+.termbar{display:flex;justify-content:space-between;padding:8px 14px;font-size:.82rem;color:var(--mute);border-bottom:1px dashed var(--line)}
+.term pre{margin:0;padding:12px 14px;border:0;border-radius:0;background:transparent;max-width:none;font-size:.8rem;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);opacity:.8}
+.who2{color:var(--ok)}.dim{color:var(--mute)}
+.wire{justify-self:center;text-align:center;color:var(--ink);font-size:.86rem;font-weight:600;padding:34px 0 12px;position:relative;line-height:1.35}
+.wire span{color:var(--mute);font-weight:400}
+.wire::before{content:"";position:absolute;left:50%;top:0;height:28px;border-left:1px solid var(--mute)}
+.wire.first{grid-area:2/1}.wire.second{grid-area:2/3}
+.dev{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;min-width:0}
+.dev.phone{grid-area:3/1}.dev.wallet{grid-area:3/3}
+.cap{margin:.9rem 0 0;font-size:.9rem;color:var(--mute);text-align:center}
+.phonescreen{width:100%;max-width:19.5rem;background:var(--panel);border:7px solid var(--frame);border-radius:38px;padding:14px 16px 22px;box-shadow:0 18px 40px -24px rgba(0,0,0,.45)}
+:root{--frame:#1b2622;--eink:#e6e6df;--einkink:#161616}
+@media (prefers-color-scheme:dark){:root{--frame:#3a4742}}
+.island{width:84px;height:22px;border-radius:999px;background:var(--frame);margin:0 auto 12px}
+.app{font-weight:650;font-size:.95rem;margin-bottom:.6rem}
+.phonescreen dl{margin:0;display:grid;gap:.5rem}
+.phonescreen dt{font-size:.76rem;color:var(--mute)}
+.phonescreen dd{margin:0;overflow-wrap:anywhere}
+.phonescreen .card{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--bg)}
 .fn{font-weight:650}
-.groups{display:flex;flex-wrap:wrap;gap:.1rem .5rem;font-size:.95rem}
-.hashgrid{display:grid;grid-template-columns:repeat(4,max-content);gap:.3rem .8rem;font-size:clamp(.95rem,2.1vw,1.2rem);font-weight:600;letter-spacing:.04em;margin-top:.15rem}
-.hashgrid span:nth-child(8n+5),.hashgrid span:nth-child(8n+6),.hashgrid span:nth-child(8n+7),.hashgrid span:nth-child(8n+8){color:var(--ok)}
-.hashrow{border-top:2px solid var(--ink);padding-top:.7rem;margin-top:.35rem}
-.screen{align-self:start}
-@media (min-width:761px){.wire.first{grid-area:2/1}.wire.second{grid-area:2/2}.phone{grid-area:3/1}.wallet{grid-area:3/2}.verdict{grid-row:4}}
-.verdict{grid-column:1/-1;margin:14px 0 0;font-size:.98rem}
+.groups{display:flex;flex-wrap:wrap;gap:.05rem .4rem;font-size:.8rem}
+.hashgrid{display:grid;grid-template-columns:repeat(4,max-content);gap:.25rem .7rem;font-size:1.05rem;font-weight:600;letter-spacing:.04em;margin-top:.2rem}
+.phonescreen .hashgrid span:nth-child(8n+5),.phonescreen .hashgrid span:nth-child(8n+6),.phonescreen .hashgrid span:nth-child(8n+7),.phonescreen .hashgrid span:nth-child(8n+8){color:var(--ok)}
+.hashrow{border-top:2px solid var(--ink);padding-top:.6rem;margin-top:.3rem}
+/* E-ink: the same grey in light and dark, as on the device. */
+.ink{width:100%;max-width:15.5rem;background:var(--eink);color:var(--einkink);border:6px solid #0c0c0c;border-radius:16px 10px 10px 16px;padding:18px 16px 16px;box-shadow:0 18px 40px -24px rgba(0,0,0,.45)}
+.inktitle{font-weight:650;font-size:1rem;padding-bottom:.7rem;border-bottom:1px solid #b9b9b0}
+.inkrow{padding:.8rem 0 1rem}
+.inkrow>span{font-size:.78rem;color:#55554f}
+.ink .hashgrid{font-size:.98rem;gap:.25rem .6rem}
+.hold{border:1.5px solid var(--einkink);border-radius:999px;text-align:center;padding:.5rem;font-weight:600;font-size:.88rem}
+.eq{grid-area:3/2;display:flex;align-items:flex-end;justify-content:center;padding-bottom:6.4rem}
+.eq span{font:600 1.5rem/1 var(--mono);color:var(--ok)}
+.verdict{grid-column:1/-1;margin:1.5rem 0 0;font-size:.98rem}
 .verdict b{font-weight:650}
 
 .open{margin-top:1.75rem;display:flex;flex-wrap:wrap;gap:1.25rem 2rem;align-items:center}
@@ -60,12 +79,10 @@ a:focus-visible{outline:2px solid var(--ok);outline-offset:3px;border-radius:4px
 .scan svg{flex:none;width:92px;height:92px;background:#fff;border-radius:8px;padding:7px}
 
 .install{font-family:var(--mono);font-size:.95rem;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:.8rem 1.1rem;white-space:nowrap}
-.blind{color:var(--mute)}
-.computer .cmd{text-align:right;line-height:1.6}
 .steps .line{display:block;margin:.1rem 0 .5rem;font-size:.84rem;color:var(--ok)}
 .who.who{grid-template-columns:repeat(3,1fr);gap:28px 36px}
 .who code{font-family:var(--mono);font-size:.88em;color:var(--ink)}
-@media (max-width:760px){.who.who{grid-template-columns:1fr}.computer .cmd{text-align:left}}
+@media (max-width:760px){.who.who{grid-template-columns:1fr}}
 section{padding-top:clamp(3rem,8vw,5.5rem)}
 section>h2{font-size:1.45rem;letter-spacing:-.015em;font-weight:650;margin:0 0 1.25rem}
 .steps{list-style:none;counter-reset:s;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
@@ -101,7 +118,10 @@ footer a{color:var(--mute)}
 
 @media (max-width:760px){
   .bench{grid-template-columns:1fr}
-  .wire.second{margin-top:14px}
+  .wire.first,.wire.second,.dev.phone,.dev.wallet,.eq{grid-area:auto}
+  .eq{display:none}
+  .wire.first{order:1}.dev.phone{order:2}.wire.second{order:3}.dev.wallet{order:4}.verdict{order:5}
+  .wire.second{margin-top:10px}
   .steps{grid-template-columns:1fr 1fr}
   .model,.who{grid-template-columns:1fr}
   .scan{display:none}
@@ -133,28 +153,36 @@ footer a{color:var(--mute)}
     <div class="scan">__QR__<span>The verifier runs on your phone. Scan to open it there, then add it to the home screen.</span></div>
   </div>
 
-  <div class="bench" aria-label="Example: an ownership transfer, as each of the three machines shows it">
-    <div class="computer">
-      <span>The computer prepares the transaction. Nothing it prints is relied on.</span>
-      <span class="cmd mono">agent: csign stage tx …<br>you: csign sign 9c41d2a07b3e</span>
+  <div class="bench" aria-label="Example: an ownership transfer, as the computer, the phone and the hardware wallet each show it">
+    <div class="term">
+      <div class="termbar">Terminal <span>not relied on</span></div>
+      <pre class="mono"><span class="who2">agent</span> csign stage tx --to 0x8617…070D --sig 'transferOwnership(address)' -- 0x5290…9EE7
+<span class="who2">     </span> <span class="dim">staged 9c41d2a07b3e. Nothing signed.</span>
+<span class="who2">you  </span> csign sign 9c41d2a07b3e</pre>
     </div>
-    <div class="wire first">By QR code: the raw transaction fields and nothing else</div>
-    <div class="screen phone">
-      <h2>Your phone</h2>
-      <dl>
-        <div><dt>Call</dt><dd class="mono fn">transferOwnership</dd></div>
-        <div><dt>On contract</dt><dd class="mono groups"><span>0x</span><span>8617</span><span>E340</span><span>B3D0</span><span>1FA5</span><span>F11F</span><span>306F</span><span>4090</span><span>FD50</span><span>E238</span><span>070D</span></dd></div>
-        <div><dt>newOwner</dt><dd class="mono groups"><span>0x</span><span>5290</span><span>8400</span><span>0985</span><span>2788</span><span>6E0F</span><span>7030</span><span>0698</span><span>57D2</span><span>E416</span><span>9EE7</span></dd></div>
-        <div class="hashrow"><dt>Hash to match</dt><dd class="mono hashgrid">__HASH_GRID__</dd></div>
-      </dl>
+    <div class="wire first">QR code<br><span>raw fields, nothing else</span></div>
+    <div class="wire second">USB<br><span>the same bytes</span></div>
+    <div class="dev phone">
+      <div class="phonescreen">
+        <div class="island"></div>
+        <div class="app">Countersign</div>
+        <dl>
+          <div class="card"><dt>Call</dt><dd class="mono fn">transferOwnership</dd></div>
+          <div class="card"><dt>On contract</dt><dd class="mono groups"><span>0x</span><span>8617</span><span>E340</span><span>B3D0</span><span>1FA5</span><span>F11F</span><span>306F</span><span>4090</span><span>FD50</span><span>E238</span><span>070D</span></dd></div>
+          <div class="card"><dt>newOwner</dt><dd class="mono groups"><span>0x</span><span>5290</span><span>8400</span><span>0985</span><span>2788</span><span>6E0F</span><span>7030</span><span>0698</span><span>57D2</span><span>E416</span><span>9EE7</span></dd></div>
+          <div class="hashrow"><dt>Hash to match</dt><dd class="mono hashgrid">__HASH_GRID__</dd></div>
+        </dl>
+      </div>
+      <p class="cap">Your phone reads the call</p>
     </div>
-    <div class="wire second">By USB: the same bytes</div>
-    <div class="screen wallet">
-      <h2>Your hardware wallet</h2>
-      <dl>
-        <div><dt>Call</dt><dd class="blind">Not decoded by the device</dd></div>
-        <div class="hashrow"><dt>Transaction hash</dt><dd class="mono hashgrid">__HASH_GRID__</dd></div>
-      </dl>
+    <div class="eq" aria-hidden="true"><span>=</span></div>
+    <div class="dev wallet">
+      <div class="ink">
+        <div class="inktitle">Review transaction</div>
+        <div class="inkrow"><span>Transaction hash</span><div class="mono hashgrid">__HASH_GRID__</div></div>
+        <div class="hold">Hold to sign</div>
+      </div>
+      <p class="cap">Your hardware wallet shows a hash</p>
     </div>
     <p class="verdict"><b>The same hash on both screens:</b> what you read on the phone is what gets signed. Any difference: reject on the device.</p>
   </div>
