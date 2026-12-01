@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:">
 <title>Countersign</title>
-<meta name="description" content="Stage a transaction on one machine, read what it does on your phone, and match the hash on the hardware wallet.">
+<meta name="description" content="A command-line tool for signing with a hardware wallet: stage a transaction in the terminal, read what it does on your phone, match the hash on the device.">
 <link rel="icon" href="verify/icon-180.png">
 <meta name="theme-color" content="#f2f4f3" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f1513" media="(prefers-color-scheme: dark)">
@@ -29,6 +29,7 @@ a:focus-visible{outline:2px solid var(--ok);outline-offset:3px;border-radius:4px
 .hero{padding-top:clamp(2rem,7vw,5rem)}
 .hero h1{font-size:clamp(2.1rem,6vw,3.6rem);line-height:1.06;letter-spacing:-.025em;font-weight:650;margin:0;max-width:17ch;text-wrap:balance}
 .hero .lede{max-width:38rem;margin:1.4rem 0 0;color:var(--mute);font-size:1.08rem}
+.hero .lede code{font-family:var(--mono);font-size:.9em;color:var(--ink)}
 .name .tag{font-weight:500;font-size:.8rem;color:var(--warn);border:1px solid currentColor;border-radius:999px;padding:0 .5rem;margin-left:.35rem;letter-spacing:0}
 
 /* The mechanism: one computer that is not relied on, two screens that are. */
@@ -115,7 +116,7 @@ footer a{color:var(--mute)}
 <main class="wrap">
 <div class="hero">
   <h1>Read the transaction on a second screen before you sign it.</h1>
-  <p class="lede">A hardware wallet protects your key. It cannot tell you what you are signing: for many contract calls it shows a hash and leaves you trusting the computer that built the transaction. Countersign has your phone decode the same transaction on its own, so all you rely on is two screens that agree.</p>
+  <p class="lede">Countersign is a command-line tool for signing with a hardware wallet. You, a script or an AI agent stage a transaction in the terminal with <code>csign</code>. Your phone decodes it on its own, the wallet shows the same hash, and you approve on the device. For the many calls a wallet shows only as a hash, you stop trusting the computer and rely on two screens that agree.</p>
 
   <div class="bench" aria-label="Example: a transfer of 250 USDT, as each of the three machines shows it">
     <div class="computer">
