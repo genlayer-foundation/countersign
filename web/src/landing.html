@@ -66,17 +66,18 @@ section>h2{font-size:1.45rem;letter-spacing:-.015em;font-weight:650;margin:0 0 1
 .steps p{margin:0;color:var(--mute);font-size:.95rem}
 .steps code{font-family:var(--mono);font-size:.88em;color:var(--ink)}
 
+.who{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:28px 48px}
+.who li{border-top:1px solid var(--line);padding-top:.9rem}
+.who h3{font-size:1.1rem;margin:0 0 .35rem;font-weight:650;letter-spacing:-.005em}
+.who p{margin:0;color:var(--mute);max-width:30rem}
 .model{display:grid;grid-template-columns:1fr 1fr;gap:28px 48px}
 .model h3{font-size:1.05rem;margin:0 0 .5rem;font-weight:650}
 .model ul{margin:0;padding-left:1.1rem}
 .model li{margin:.4rem 0}
 .model p{margin:0;max-width:34rem}
 .model .wide{grid-column:1/-1}
-.model .limits li{color:var(--mute)}
+.model .limits p{color:var(--mute)}
 
-.tested{margin:0;padding:0;list-style:none;max-width:46rem}
-.tested li{display:grid;grid-template-columns:7.5rem 1fr;gap:0 1rem;padding:.7rem 0;border-top:1px solid var(--line)}
-.tested time{font-family:var(--mono);font-size:.86rem;color:var(--mute);padding-top:.15rem}
 .after{color:var(--mute);max-width:46rem;margin:1rem 0 0;font-size:.95rem}
 
 pre{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;overflow-x:auto;font:.86rem/1.7 var(--mono);max-width:46rem}
@@ -93,8 +94,7 @@ footer a{color:var(--mute)}
   .bench{grid-template-columns:1fr}
   .wire.second{margin-top:14px}
   .steps{grid-template-columns:1fr 1fr}
-  .model{grid-template-columns:1fr}
-  .tested li{grid-template-columns:1fr}
+  .model,.who{grid-template-columns:1fr}
   .scan{display:none}
 }
 @media (max-width:560px){.top nav a.opt,.top nav a.sec{display:none}}
@@ -105,8 +105,8 @@ footer a{color:var(--mute)}
 <header class="wrap top">
   <span class="name">Countersign <span class="tag">alpha</span></span>
   <nav>
-    <a class="sec" href="#how">How it works</a>
-    <a class="opt" href="#model">What you rely on</a>
+    <a class="sec" href="#who">Who it is for</a>
+    <a class="opt" href="#how">How it works</a>
     <a class="src" href="https://github.com/genlayer-foundation/countersign">Source</a>
     <a class="btn small" href="verify/">Open the verifier</a>
   </nav>
@@ -115,7 +115,7 @@ footer a{color:var(--mute)}
 <main class="wrap">
 <div class="hero">
   <h1>Read the transaction on a second screen before you sign it.</h1>
-  <p class="lede">A hardware wallet that cannot decode a call shows only a hash. Countersign shows you, on your phone, what that hash stands for. It reaches the phone by a path that does not run through the computer asking for the signature.</p>
+  <p class="lede">An agent, a script or a colleague prepares a transaction, and your hardware wallet shows you a hash. Countersign shows you, on your phone, what that hash stands for. It reaches the phone by a path that does not run through the computer asking for the signature.</p>
 
   <div class="bench" aria-label="Example: a transfer of 250 USDT, as each of the three machines shows it">
     <div class="computer">
@@ -149,6 +149,17 @@ footer a{color:var(--mute)}
     <div class="scan">__QR__<span>The verifier is made for a phone. Scan this to open it there, then add it to the home screen.</span></div>
   </div>
 </div>
+
+<section id="who">
+  <h2>Who it is for</h2>
+  <ul class="who">
+    <li><h3>You sign what an AI agent prepared</h3><p>The agent builds and stages the transaction. Reading it and approving it stay with you, on two screens the agent cannot reach.</p></li>
+    <li><h3>You are a Safe owner</h3><p>Your wallet shows hashes for a Safe transaction. The phone unpacks the batch inside it call by call and shows the same hashes to match.</p></li>
+    <li><h3>You deploy or administer contracts</h3><p>These are the calls a wallet cannot decode. The phone shows the function, every argument and every address in full, and for a deployment the address the contract will get.</p></li>
+    <li><h3>One person prepares, another signs</h3><p>The signer checks the transaction independently, without relying on the preparer's machine or their description of it.</p></li>
+  </ul>
+  <p class="after">The reason is the same in each case. A hash proves nothing unless the expected value reaches you by a path that does not run through the machine asking for the signature.</p>
+</section>
 
 <section id="how">
   <h2>How it works</h2>
@@ -185,25 +196,9 @@ footer a{color:var(--mute)}
       <p>The wallet signs exactly the bytes whose hash it displays. The phone shows what those bytes do and what their hash is. If the two hashes match, what you read on the phone is what gets signed, whatever the computer did. To cheat, an attacker has to control the computer and the phone at once.</p>
     </div>
     <div class="wide limits">
-      <h3>Where it stops</h3>
-      <ul>
-        <li>The wallet shows no hash. On a Ledger, turn on the setting that always shows the transaction hash, and use Ethereum app 1.24.0 or later.</li>
-        <li>The key lives on the computer or in a cloud service. There is no second screen, so the phone is a reading aid against mistakes.</li>
-        <li>The phone decodes the call. It does not judge whether the call is a good idea, and it does not simulate what the contract will do.</li>
-        <li>The first load of the verifier on a phone trusts the server. After that the page keeps its own copy and warns before any change.</li>
-      </ul>
+      <p>It works only with a wallet that has its own screen and shows a hash. The <a href="https://github.com/genlayer-foundation/countersign#security-model">security model</a> in the repository lists where it stops.</p>
     </div>
   </div>
-</section>
-
-<section id="tested">
-  <h2>What has been run on a real device</h2>
-  <ul class="tested">
-    <li><time datetime="2026-11-27">27 Nov 2026</time><span>Phone camera scan, signing on a Ledger Stax and publishing, for a token approval on Ethereum.</span></li>
-    <li><time datetime="2026-11-30">30 Nov 2026</time><span>A USDT transfer: the Stax showed the recipient, the amount and a transaction hash equal to the phone's. A transfer of a token Ledger does not list: the Stax showed a hash equal to the phone's.</span></li>
-    <li><time datetime="2026-12-01">1 Dec 2026</time><span>A Safe deployment, signed and published on the GenLayer chain. A Safe owner signature, where the Stax showed a domain hash and a message hash equal to the phone's.</span></li>
-  </ul>
-  <p class="after">The automated tests check the phone's hash against real signed transactions on Ethereum and Base and against real Safe executions. The <a href="https://github.com/genlayer-foundation/countersign#what-is-tested-and-what-is-not">full list</a>, including what has not been run, is in the repository.</p>
 </section>
 
 <section id="setup">
