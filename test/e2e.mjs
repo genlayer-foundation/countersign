@@ -1,0 +1,29 @@
+// End to end without a device: every bundle staged by the CLI (COUNTERSIGN_HOME) is turned into QR frames,
+// the frames are decoded from pixels with the page's QR reader, and the verifier core must arrive at the
+// same hash and code as the CLI, which computed them with different software (cast).
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { inflateRawSync } from 'node:zlib';
+import QRCode from 'qrcode';
+import jsQR from 'jsqr';
+import * as C from '../web/src/core.js';
+import { frames, code } from '../cli/csign.mjs';
+const dir = join(process.env.COUNTERSIGN_HOME, 'bundles'); let fail = 0;
+function pixels(text, scale = 4, quiet = 4) {
+  const q = QRCode.create(text, { errorCorrectionLevel: 'L' }); const n = q.modules.size, w = (n + 2 * quiet) * scale; const px = new Uint8ClampedArray(w * w * 4).fill(255);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.modules.data[y * n + x])
+    for (let dy = 0; dy < scale; dy++) for (let dx = 0; dx < scale; dx++) { const o = (((y + quiet) * scale + dy) * w + (x + quiet) * scale + dx) * 4; px[o] = px[o + 1] = px[o + 2] = 0; }
+  return { px, w, version: q.version };
+}
+for (const f of readdirSync(dir)) {
+  const rec = JSON.parse(readFileSync(join(dir, f), 'utf8')); const fr = frames(rec, 360); const col = new C.Collector(); let maxV = 0;
+  for (const t of fr) { const { px, w, version } = pixels(t); maxV = Math.max(maxV, version); const hit = jsQR(px, w, w); if (!hit) { console.log('  FAIL frame not readable'); fail++; break; } col.add(hit.data); }
+  const b = await C.inflatePayload(col.payload(), async (x) => new Uint8Array(inflateRawSync(x)));
+  const h = b.kind === 'tx' ? C.txSigningHash(b) : C.safeHashes(b.chainId, b.safe, b.safeTx).safeTxHash;
+  const good = h === rec.hash && C.confirmCode(h) === code(rec.hash);
+  if (!good) fail++;
+  const node = await C.decodeCall(b.chainId, (b.safeTx || b).to, (b.safeTx || b).data);
+  const count = (n) => 1 + n.children.reduce((a, c) => a + count(c), 0);
+  console.log(`  ${good ? 'ok  ' : 'FAIL'} ${rec.id} ${b.kind.padEnd(9)} ${fr.length} frame(s), QR version up to ${maxV}; verifier hash ${good ? 'equals' : 'DIFFERS from'} the CLI's; code ${C.confirmCode(h)}; decodes to ${node.name} with ${count(node) - 1} nested call(s)`);
+}
+process.exit(fail ? 1 : 0);

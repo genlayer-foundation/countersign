@@ -1,0 +1,405 @@
+// Countersign verifier core. Pure functions: no DOM, no storage. Runs in the phone page and in the node tests.
+// Everything here is derived from the raw transaction fields only. Nothing the staging machine says about
+// the transaction (labels, descriptions, expected hashes) is accepted as input.
+import { keccak_256 } from '@noble/hashes/sha3';
+import { sha256 } from '@noble/hashes/sha256';
+import { decodeFunctionData, parseAbiItem, getAddress, recoverAddress } from 'viem';
+
+// ---------- bytes ----------
+export const strip = (h) => (h.startsWith('0x') ? h.slice(2) : h);
+export function hexToBytes(h) {
+  h = strip(h);
+  if (h.length % 2) throw new Error('odd-length hex');
+  if (!/^[0-9a-fA-F]*$/.test(h)) throw new Error('not hex');
+  const b = new Uint8Array(h.length / 2);
+  for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(i * 2, 2), 16);
+  return b;
+}
+export const bytesToHex = (b) => '0x' + Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+export const keccak = (x) => bytesToHex(keccak_256(typeof x === 'string' ? hexToBytes(x) : x));
+const concat = (...parts) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+};
+const utf8 = (s) => new TextEncoder().encode(s);
+function uintBytes(v) { // minimal big-endian, zero = empty (RLP integer rule)
+  let n = BigInt(v);
+  if (n < 0n) throw new Error('negative integer');
+  let h = n.toString(16);
+  if (n === 0n) return new Uint8Array(0);
+  if (h.length % 2) h = '0' + h;
+  return hexToBytes(h);
+}
+const pad32 = (h) => strip(h).toLowerCase().padStart(64, '0');
+const word = (v) => BigInt(v).toString(16).padStart(64, '0');
+
+// ---------- RLP ----------
+function rlpLen(len, offset) {
+  if (len < 56) return Uint8Array.of(offset + len);
+  const lb = uintBytes(len);
+  return concat(Uint8Array.of(offset + 55 + lb.length), lb);
+}
+export function rlp(item) {
+  if (Array.isArray(item)) {
+    const body = concat(...item.map(rlp));
+    return concat(rlpLen(body.length, 0xc0), body);
+  }
+  if (item.length === 1 && item[0] < 0x80) return item;
+  return concat(rlpLen(item.length, 0x80), item);
+}
+
+// ---------- bundle ----------
+const ADDR = /^0x[0-9a-fA-F]{40}$/;
+const DEC = /^(0|[1-9][0-9]*)$/;
+const HEX = /^0x([0-9a-fA-F]{2})*$/;
+function need(cond, msg) { if (!cond) throw new Error('bundle: ' + msg); }
+export function validateBundle(b) {
+  need(b && typeof b === 'object', 'not an object');
+  need(b.v === 1, 'unknown version');
+  need(Number.isSafeInteger(b.chainId) && b.chainId > 0, 'chainId');
+  const allowed = { tx: ['v', 'kind', 'chainId', 'from', 'to', 'value', 'data', 'nonce', 'gasLimit', 'maxFeePerGas', 'maxPriorityFeePerGas'],
+    'safe-sign': ['v', 'kind', 'chainId', 'safe', 'signer', 'safeTx'] }[b.kind];
+  need(allowed, 'unknown kind');
+  // Unknown fields are refused, so no free text can ride along with the transaction.
+  for (const k of Object.keys(b)) need(allowed.includes(k), 'unexpected field ' + k);
+  if (b.kind === 'tx') {
+    // to === null is a contract creation: no recipient, the data is the code to deploy.
+    need(ADDR.test(b.from) && (b.to === null || ADDR.test(b.to)), 'from/to');
+    for (const k of ['value', 'nonce', 'gasLimit', 'maxFeePerGas', 'maxPriorityFeePerGas']) need(typeof b[k] === 'string' && DEC.test(b[k]), k);
+    need(typeof b.data === 'string' && HEX.test(b.data), 'data');
+    if (b.to === null) need(b.data.length > 2, 'a contract creation needs code');
+  } else {
+    need(ADDR.test(b.safe) && ADDR.test(b.signer), 'safe/signer');
+    const s = b.safeTx; need(s && typeof s === 'object', 'safeTx');
+    const sk = ['to', 'value', 'data', 'operation', 'safeTxGas', 'baseGas', 'gasPrice', 'gasToken', 'refundReceiver', 'nonce'];
+    for (const k of Object.keys(s)) need(sk.includes(k), 'unexpected safeTx field ' + k);
+    need(ADDR.test(s.to) && ADDR.test(s.gasToken) && ADDR.test(s.refundReceiver), 'safeTx addresses');
+    for (const k of ['value', 'safeTxGas', 'baseGas', 'gasPrice', 'nonce']) need(typeof s[k] === 'string' && DEC.test(s[k]), 'safeTx.' + k);
+    need(s.operation === 0 || s.operation === 1, 'safeTx.operation');
+    need(typeof s.data === 'string' && HEX.test(s.data), 'safeTx.data');
+  }
+  return b;
+}
+
+// ---------- hashes ----------
+// EIP-1559 signing hash: keccak256(0x02 || rlp([chainId, nonce, tip, maxFee, gas, to, value, data, accessList]))
+export function txSigningHash(b) {
+  const body = rlp([uintBytes(b.chainId), uintBytes(b.nonce), uintBytes(b.maxPriorityFeePerGas), uintBytes(b.maxFeePerGas),
+    uintBytes(b.gasLimit), b.to === null ? new Uint8Array(0) : hexToBytes(b.to), uintBytes(b.value), hexToBytes(b.data), []]);
+  return keccak(concat(Uint8Array.of(2), body));
+}
+// Address a plain creation deploys to: the last 20 bytes of keccak256(rlp([sender, nonce])).
+export const createdAddress = (from, nonce) => getAddress('0x' + keccak(rlp([hexToBytes(from), uintBytes(nonce)])).slice(26));
+// What can be said about creation data without the source: its size, its fingerprint, and the 32-byte values after
+// the Solidity compiler's end marker (…64736f6c6343 <version> 0033), which is where constructor arguments sit.
+// args is null when no marker is found or what follows is not whole 32-byte values.
+export const addressOf = (word) => getAddress('0x' + word.slice(24)); // low 20 bytes of a 32-byte value
+export function creationInfo(data) {
+  const h = strip(data).toLowerCase(); const info = { size: h.length / 2, codeHash: keccak(data), args: null };
+  const m = [...h.matchAll(/64736f6c6343[0-9a-f]{6}0033/g)].pop();
+  if (m) { const tail = h.slice(m.index + m[0].length); if (tail.length % 64 === 0) info.args = tail.match(/.{64}/g) || []; }
+  return info;
+}
+const DOMAIN_TYPEHASH = keccak(utf8('EIP712Domain(uint256 chainId,address verifyingContract)'));
+const SAFE_TX_TYPEHASH = keccak(utf8('SafeTx(address to,uint256 value,bytes data,uint8 operation,uint256 safeTxGas,uint256 baseGas,uint256 gasPrice,address gasToken,address refundReceiver,uint256 nonce)'));
+export function safeHashes(chainId, safe, s) {
+  const domainHash = keccak('0x' + pad32(DOMAIN_TYPEHASH) + word(chainId) + pad32(safe));
+  const messageHash = keccak('0x' + pad32(SAFE_TX_TYPEHASH) + pad32(s.to) + word(s.value) + pad32(keccak(s.data)) + word(s.operation) +
+    word(s.safeTxGas) + word(s.baseGas) + word(s.gasPrice) + pad32(s.gasToken) + pad32(s.refundReceiver) + word(s.nonce));
+  const safeTxHash = keccak('0x1901' + strip(domainHash) + strip(messageHash));
+  return { domainHash, messageHash, safeTxHash };
+}
+// Six digits the person types back into the signing tool. It proves the verifier was used, nothing more.
+export function confirmCode(hash) {
+  const d = keccak_256(concat(utf8('countersign-code:'), hexToBytes(hash)));
+  const n = ((d[0] << 24) | (d[1] << 16) | (d[2] << 8) | d[3]) >>> 0;
+  return String(n % 1000000).padStart(6, '0');
+}
+export const group4 = (h) => strip(h).match(/.{1,4}/g).join(' ');
+
+// ---------- transport: CS1:<id>:<index>:<count>:<chunk>, payload = base64url(deflate-raw(JSON)) ----------
+const b64uToBytes = (s) => {
+  s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '=';
+  const bin = atob(s); const b = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+  return b;
+};
+export class Collector {
+  constructor() { this.id = null; this.count = 0; this.parts = new Map(); }
+  // returns {added, have, count, done}
+  add(text) {
+    const m = /^CS1:([0-9a-f]{8}):(\d+):(\d+):([A-Za-z0-9_-]+)$/.exec(text.trim());
+    if (!m) return { added: false, have: this.parts.size, count: this.count, done: false, foreign: true };
+    const [, id, i, n, chunk] = m; const idx = +i, cnt = +n;
+    if (cnt < 1 || cnt > 2000 || idx < 1 || idx > cnt) return { added: false, have: this.parts.size, count: this.count, done: false, foreign: true };
+    if (this.id !== id) { this.id = id; this.count = cnt; this.parts = new Map(); }
+    const added = !this.parts.has(idx); this.parts.set(idx, chunk);
+    return { added, have: this.parts.size, count: this.count, done: this.parts.size === this.count };
+  }
+  payload() {
+    let s = ''; for (let i = 1; i <= this.count; i++) s += this.parts.get(i);
+    const got = bytesToHex(sha256(utf8(s))).slice(2, 10);
+    if (got !== this.id) throw new Error('transfer check failed: frames do not belong together');
+    return s;
+  }
+}
+export async function inflatePayload(b64u, inflateRaw) {
+  const raw = await inflateRaw(b64uToBytes(b64u));
+  const txt = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+  return validateBundle(JSON.parse(txt));
+}
+export async function browserInflateRaw(bytes) {
+  const ds = new DecompressionStream('deflate-raw');
+  const buf = await new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+// ---------- decoding ----------
+export const CHAINS = {
+  1: { name: 'Ethereum', coin: 'ETH', rpc: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'] },
+  8453: { name: 'Base', coin: 'ETH', rpc: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'] },
+  56: { name: 'BNB Chain', coin: 'BNB', rpc: ['https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com'] },
+  196: { name: 'X Layer', coin: 'OKB', rpc: ['https://rpc.xlayer.tech'] },
+  42424242: { name: 'GenLayer chain', coin: 'GEN', rpc: ['https://rpc.chain.genlayer.com'] },
+  42161: { name: 'Arbitrum One', coin: 'ETH', rpc: ['https://arb1.arbitrum.io/rpc'] },
+  10: { name: 'OP Mainnet', coin: 'ETH', rpc: ['https://mainnet.optimism.io'] },
+};
+// Signatures this page knows without asking anyone. Selector collisions are possible in principle, so the
+// source of every decode is shown next to it.
+const BUILTIN = [
+  'function transfer(address to, uint256 amount)',
+  'function approve(address spender, uint256 amount)',
+  'function transferFrom(address from, address to, uint256 amount)',
+  'function execTransaction(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, bytes signatures)',
+  'function approveHash(bytes32 hashToApprove)',
+  'function multiSend(bytes transactions)',
+  'function addOwnerWithThreshold(address owner, uint256 _threshold)',
+  'function removeOwner(address prevOwner, address owner, uint256 _threshold)',
+  'function swapOwner(address prevOwner, address oldOwner, address newOwner)',
+  'function changeThreshold(uint256 _threshold)',
+  'function enableModule(address module)',
+  'function disableModule(address prevModule, address module)',
+  'function setGuard(address guard)',
+  'function setFallbackHandler(address handler)',
+  'function depositERC20(address _l1Token, address _l2Token, uint256 _amount, uint32 _minGasLimit, bytes _extraData)',
+  'function depositERC20To(address _l1Token, address _l2Token, address _to, uint256 _amount, uint32 _minGasLimit, bytes _extraData)',
+  'function upgradeTo(address newImplementation)',
+  'function upgradeToAndCall(address newImplementation, bytes data)',
+  'function transferOwnership(address newOwner)',
+  // LayerZero OFT: move tokens to another chain
+  'function send((uint32 dstEid, bytes32 to, uint256 amountLD, uint256 minAmountLD, bytes extraOptions, bytes composeMsg, bytes oftCmd) _sendParam, (uint256 nativeFee, uint256 lzTokenFee) _fee, address _refundAddress)',
+].map((sig) => parseAbiItem(sig));
+const selectorOf = (item) => keccak(utf8(`${item.name}(${item.inputs.map(canonType).join(',')})`)).slice(0, 10);
+function canonType(inp) {
+  if (inp.type.startsWith('tuple')) return `(${inp.components.map(canonType).join(',')})${inp.type.slice(5)}`;
+  return inp.type;
+}
+const BUILTIN_BY_SEL = new Map(BUILTIN.map((it) => [selectorOf(it), it]));
+export const EXEC_SELECTOR = '0x6a761202';
+const MULTISEND_SELECTOR = '0x8d80ff0a';
+
+// packed multiSend: operation(1) to(20) value(32) dataLength(32) data
+export function parseMultiSend(hex) {
+  const b = hexToBytes(hex); const out = []; let o = 0;
+  while (o < b.length) {
+    if (o + 85 > b.length) throw new Error('multiSend: truncated entry');
+    const operation = b[o]; const to = getAddress(bytesToHex(b.slice(o + 1, o + 21)));
+    const value = BigInt(bytesToHex(b.slice(o + 21, o + 53))).toString();
+    const len = Number(BigInt(bytesToHex(b.slice(o + 53, o + 85))));
+    if (o + 85 + len > b.length) throw new Error('multiSend: data runs past the end');
+    out.push({ operation, to, value, data: bytesToHex(b.slice(o + 85, o + 85 + len)) }); o += 85 + len;
+  }
+  return out;
+}
+
+function flattenArgs(inputs, values, prefix = '') {
+  const rows = [];
+  inputs.forEach((inp, i) => {
+    const name = prefix + (inp.name || `arg${i}`); const v = values[i];
+    if (inp.type === 'tuple') rows.push(...flattenArgs(inp.components, inp.components.map((c, j) => (Array.isArray(v) ? v[j] : v[c.name])), name + '.'));
+    else if (inp.type.endsWith(']')) rows.push({ name, type: inp.type, value: JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? x.toString() : x)) });
+    else rows.push({ name, type: inp.type, value: typeof v === 'bigint' ? v.toString() : String(v) });
+  });
+  return rows;
+}
+
+// sources: { abiFor(chainId, address) -> abi[]|null, signatureFor(selector) -> string|null }. Both optional (offline).
+export async function decodeCall(chainId, to, data, sources = {}, depth = 0) {
+  const node = { to: getAddress(to), data, selector: null, name: null, args: [], source: 'none', children: [], notes: [] };
+  if (strip(data).length === 0) { node.name = '(no data: plain transfer of the native coin)'; node.source = 'n/a'; return node; }
+  if (strip(data).length < 8) { node.notes.push('data shorter than a function selector'); return node; }
+  node.selector = data.slice(0, 10).toLowerCase();
+  let item = null;
+  if (BUILTIN_BY_SEL.has(node.selector)) { item = BUILTIN_BY_SEL.get(node.selector); node.source = 'built in'; }
+  if (!item && sources.abiFor) {
+    try {
+      const abi = await sources.abiFor(chainId, node.to);
+      const hit = abi && abi.find((it) => it.type === 'function' && selectorOf(it) === node.selector);
+      if (hit) { item = hit; node.source = `verified source of this contract (${abi.from || 'Sourcify'})`; }
+    } catch (e) { node.notes.push('ABI lookup failed: ' + e.message); }
+  }
+  if (!item && sources.signatureFor) {
+    try {
+      const sig = await sources.signatureFor(node.selector);
+      if (sig) { item = parseAbiItem('function ' + sig); node.source = 'public signature database (a guess by selector, argument names unknown)'; }
+    } catch (e) { node.notes.push('signature lookup failed: ' + e.message); }
+  }
+  if (!item) { node.notes.push('unknown function: showing raw data only'); return node; }
+  try {
+    const { args } = decodeFunctionData({ abi: [item], data });
+    node.name = item.name; node.args = flattenArgs(item.inputs, args || []);
+  } catch (e) { node.notes.push('could not decode with that signature: ' + e.message); node.source = 'none'; return node; }
+  if (depth > 6) return node;
+  const arg = (n) => node.args.find((a) => a.name === n)?.value;
+  if (node.selector === EXEC_SELECTOR && node.source === 'built in') {
+    node.inner = { to: getAddress(arg('to')), value: arg('value'), data: arg('data'), operation: Number(arg('operation')), safeTxGas: arg('safeTxGas'),
+      baseGas: arg('baseGas'), gasPrice: arg('gasPrice'), gasToken: getAddress(arg('gasToken')), refundReceiver: getAddress(arg('refundReceiver')) };
+    node.signatures = arg('signatures');
+    node.children.push(await decodeCall(chainId, node.inner.to, node.inner.data, sources, depth + 1));
+  } else if (node.selector === MULTISEND_SELECTOR && node.source === 'built in') {
+    const calls = parseMultiSend(arg('transactions'));
+    for (const c of calls) {
+      const child = await decodeCall(chainId, c.to, c.data, sources, depth + 1);
+      child.value = c.value; child.operation = c.operation; node.children.push(child);
+    }
+  }
+  return node;
+}
+
+// Signers of a Safe transaction, recovered from the packed signatures once the hash is known.
+export async function recoverSafeSigners(safeTxHash, signatures) {
+  const b = hexToBytes(signatures); const out = [];
+  for (let o = 0; o + 65 <= b.length && out.length < 20; o += 65) {
+    const r = bytesToHex(b.slice(o, o + 32)), s = bytesToHex(b.slice(o + 32, o + 64)); const v = b[o + 64];
+    if (v === 27 || v === 28) out.push({ kind: 'signature', owner: await recoverAddress({ hash: safeTxHash, signature: { r, s, yParity: v - 27 } }) });
+    else if (v === 31 || v === 32) {
+      const h = keccak(concat(utf8('\x19Ethereum Signed Message:\n32'), hexToBytes(safeTxHash)));
+      out.push({ kind: 'signature (eth_sign)', owner: await recoverAddress({ hash: h, signature: { r, s, yParity: v - 31 } }) });
+    } else if (v === 1) out.push({ kind: 'approved on chain', owner: getAddress('0x' + strip(r).slice(24)) });
+    else if (v === 0) { out.push({ kind: 'contract signature', owner: getAddress('0x' + strip(r).slice(24)) }); break; }
+    else out.push({ kind: 'unknown type ' + v, owner: null });
+  }
+  return out;
+}
+
+// every address a reader should look at: targets and address-typed arguments, in order of appearance
+export function collectAddresses(node, acc = []) {
+  const push = (role, a) => { if (!acc.some((x) => x.address === a && x.role === role)) acc.push({ role, address: a }); };
+  push('target', node.to);
+  for (const a of node.args) if (a.type === 'address') push(`${node.name}.${a.name}`, getAddress(a.value));
+  node.children.forEach((c) => collectAddresses(c, acc));
+  return acc;
+}
+
+// ---------- online sources (the phone's own, never the staging machine's) ----------
+export const BLOCKSCOUT = { 1: 'eth.blockscout.com', 8453: 'base.blockscout.com', 10: 'optimism.blockscout.com', 42161: 'arbitrum.blockscout.com' };
+export function onlineSources(fetchFn, cache = new Map()) {
+  const getJson = async (url) => { const r = await fetchFn(url); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
+  return {
+    // Verified ABI of the contract, and of its implementation when it is a proxy. Sourcify first, then Blockscout.
+    // "Not verified there" (HTTP 404) is an ordinary answer, not a failure.
+    async abiFor(chainId, address) {
+      const key = `abi:${chainId}:${address.toLowerCase()}`;
+      if (cache.has(key)) return cache.get(key);
+      const quiet = async (url) => { const r = await fetchFn(url); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
+      const errors = []; let out = null;
+      try {
+        const base = 'https://sourcify.dev/server/v2/contract/';
+        const j = await quiet(`${base}${chainId}/${address}?fields=abi,proxyResolution`);
+        let abi = Array.isArray(j?.abi) ? j.abi : [];
+        const impl = j?.proxyResolution?.isProxy && j.proxyResolution.implementations?.[0]?.address;
+        if (impl) { const k = await quiet(`${base}${chainId}/${impl}?fields=abi`); if (Array.isArray(k?.abi)) abi = abi.concat(k.abi); }
+        if (abi.length) { out = abi; out.from = 'Sourcify'; }
+      } catch (e) { errors.push('Sourcify ' + e.message); }
+      const host = BLOCKSCOUT[chainId];
+      if (!out && host) try {
+        const j = await quiet(`https://${host}/api/v2/smart-contracts/${address}`);
+        let abi = Array.isArray(j?.abi) ? j.abi : [];
+        for (const im of (j?.implementations || []).slice(0, 2)) {
+          const a = im.address_hash || im.address; if (!a) continue;
+          const k = await quiet(`https://${host}/api/v2/smart-contracts/${a}`); if (Array.isArray(k?.abi)) abi = abi.concat(k.abi);
+        }
+        if (abi.length) { out = abi; out.from = 'Blockscout'; }
+      } catch (e) { errors.push('Blockscout ' + e.message); }
+      if (!out && errors.length) throw new Error(errors.join('; '));
+      cache.set(key, out); return out;
+    },
+    async signatureFor(selector) {
+      const key = 'sig:' + selector;
+      if (cache.has(key)) return cache.get(key);
+      const j = await getJson('https://api.openchain.xyz/signature-database/v1/lookup?function=' + selector);
+      const list = j?.result?.function?.[selector] || [];
+      const pick = list.find((x) => !x.filtered) || null; const out = pick ? pick.name : null;
+      cache.set(key, out); return out;
+    },
+  };
+}
+// ---------- tokens ----------
+// For the standard token calls the page asks the token contract itself for its symbol, name and decimals.
+// These are the contract's own words: anyone can deploy a contract that calls itself USDT. They make the amount
+// readable; they never identify the token. The text is cut to plain characters and a short length.
+const TOKEN_SELS = new Set(['0xa9059cbb', '0x095ea7b3', '0x23b872dd']); // transfer, approve, transferFrom
+export const isTokenCall = (node) => node.name !== null && TOKEN_SELS.has(node.selector);
+export const cleanText = (s) => String(s ?? '').replace(/[^\x21-\x7e ]/g, '').trim().slice(0, 40) || null;
+const clean = (bytes) => cleanText(new TextDecoder().decode(bytes));
+// Tokens this page knows by address. Part of the page, so covered by the page hash and usable offline.
+// [symbol, name, decimals]. The tests check every entry against the chain.
+export const KNOWN_TOKENS = {
+  1: { '0xdAC17F958D2ee523a2206206994597C13D831ec7': ['USDT', 'Tether USD', 6], '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48': ['USDC', 'USD Coin', 6],
+    '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2': ['WETH', 'Wrapped Ether', 18], '0x4242424228C275C5b44E24C53f081E9246025a2f': ['GEN', 'GenLayer', 18] },
+  8453: { '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913': ['USDC', 'USD Coin', 6], '0x4200000000000000000000000000000000000006': ['WETH', 'Wrapped Ether', 18],
+    '0xDcDd3A0425770Fea7f4D90FD8810e08FDe6b2CA9': ['GEN', 'GenLayer', 18] },
+  56: { '0x55d398326f99059fF775485246999027B3197955': ['USDT', 'Tether USD', 18], '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d': ['USDC', 'USD Coin', 18],
+    '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c': ['WBNB', 'Wrapped BNB', 18], '0x4968bc2ff0332215Cc7e476547226891ea9Fa7B3': ['GEN', 'GenLayer', 18] },
+  196: { '0xAA88273B0BF2Aefa6d93CDe00296556EF5ff0888': ['GEN', 'GenLayer', 18] },
+  42161: { '0xaf88d065e77c8cC2239327C5EDb3A432268e5831': ['USDC', 'USD Coin', 6], '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1': ['WETH', 'Wrapped Ether', 18] },
+  10: { '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85': ['USDC', 'USD Coin', 6], '0x4200000000000000000000000000000000000006': ['WETH', 'Wrapped Ether', 18] },
+};
+export const knownToken = (chainId, address) => { const t = KNOWN_TOKENS[chainId]?.[getAddress(address)]; return t ? { symbol: t[0], name: t[1], decimals: t[2] } : null; };
+// CoinGecko's public token list per chain (https://tokens.coingecko.com/<slug>/all.json), fetched by the phone.
+export const TOKEN_LISTS = { 1: 'ethereum', 8453: 'base', 56: 'binance-smart-chain', 196: 'x-layer', 42161: 'arbitrum-one', 10: 'optimistic-ethereum' };
+// Where a token stands. list: the tokens array of the chain's list, or null when none was read. symbol: what the contract calls itself, if read.
+// state: builtin | listed | elsewhere (same symbol is known or listed at other addresses, not this one) | unlisted | unchecked
+export function tokenStanding(chainId, address, symbol, list) {
+  const addr = getAddress(address); const sym = (symbol || '').toLowerCase();
+  const own = knownToken(chainId, addr); if (own) return { state: 'builtin', ...own };
+  const others = sym ? Object.entries(KNOWN_TOKENS[chainId] || {}).filter(([, t]) => t[0].toLowerCase() === sym).map(([a]) => a) : [];
+  if (others.length) return { state: 'elsewhere', by: 'this page', others };
+  if (!Array.isArray(list)) return { state: 'unchecked' };
+  const ok = (t) => t && typeof t.address === 'string' && ADDR.test(t.address);
+  const hit = list.find((t) => ok(t) && t.address.toLowerCase() === addr.toLowerCase());
+  if (hit) return { state: 'listed', symbol: cleanText(hit.symbol), name: cleanText(hit.name) };
+  const same = sym ? list.filter((t) => ok(t) && String(t.symbol).toLowerCase() === sym).map((t) => getAddress(t.address)) : [];
+  return same.length ? { state: 'elsewhere', by: "CoinGecko's token list", others: same } : { state: 'unlisted' };
+}
+export function decodeAbiText(hex) { // an ABI string, or the bytes32 some older tokens return
+  try {
+    const h = strip(hex); if (!h || h.length % 64) return null;
+    if (h.length === 64) return clean(hexToBytes(h));
+    const off = Number(BigInt('0x' + h.slice(0, 64))) * 2; const len = Number(BigInt('0x' + h.slice(off, off + 64)));
+    if (!(len <= 256) || off + 64 + len * 2 > h.length) return null;
+    return clean(hexToBytes(h.slice(off + 64, off + 64 + len * 2)));
+  } catch { return null; }
+}
+export async function tokenInfo(fetchFn, chainId, address) {
+  const read = async (sel) => { try { return (await ethCall(fetchFn, chainId, address, sel)).result; } catch { return null; } };
+  const [d, s, n] = await Promise.all([read('0x313ce567'), read('0x95d89b41'), read('0x06fdde03')]); // decimals(), symbol(), name()
+  if (!d || strip(d).length !== 64 || BigInt(d) > 36n) return null;
+  const symbol = s && decodeAbiText(s); if (!symbol) return null;
+  return { decimals: Number(BigInt(d)), symbol, name: (n && decodeAbiText(n)) || null };
+}
+export async function ethCall(fetchFn, chainId, to, data) {
+  const urls = CHAINS[chainId]?.rpc || []; const results = [];
+  for (const url of urls) {
+    try {
+      const r = await fetchFn(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] }) });
+      const j = await r.json(); if (j.result) results.push(j.result);
+    } catch { /* next node */ }
+  }
+  if (!results.length) throw new Error('no node answered');
+  if (results.some((x) => x !== results[0])) throw new Error('nodes disagree');
+  return { result: results[0], nodes: results.length };
+}

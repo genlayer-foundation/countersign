@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; manifest-src 'self'; media-src 'self' blob: mediastream:; connect-src 'self' https://sourcify.dev https://tokens.coingecko.com https://eth.blockscout.com https://base.blockscout.com https://optimism.blockscout.com https://arbitrum.blockscout.com https://api.openchain.xyz https://ethereum-rpc.publicnode.com https://eth.drpc.org https://mainnet.base.org https://base-rpc.publicnode.com https://bsc-dataseed.binance.org https://bsc-rpc.publicnode.com https://rpc.xlayer.tech https://rpc.chain.genlayer.com https://arb1.arbitrum.io https://mainnet.optimism.io">
+<title>Countersign</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Countersign">
+<meta name="theme-color" content="#f2f4f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1513" media="(prefers-color-scheme: dark)">
+<style>
+:root{--bg:#f2f4f3;--ink:#13201b;--mute:#5b6a64;--line:#d3dad6;--panel:#ffffff;--ok:#0d5c49;--warn:#8a5200;--bad:#a1271c;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1513;--ink:#e3eae6;--mute:#93a39c;--line:#27322e;--panel:#161e1b;--ok:#6fcfb4;--warn:#e2ad5a;--bad:#f08a7d}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 var(--sans)}
+main{max-width:34rem;margin:0 auto;padding:20px 16px 64px}
+header h1{font-size:1.25rem;font-weight:650;letter-spacing:-.01em;margin:0}
+header p{margin:.25rem 0 1.25rem;color:var(--mute)}header p.alpha{margin-top:-1rem;font-size:.86rem;color:var(--warn)}
+h1{font-size:1.35rem;line-height:1.25;font-weight:650;letter-spacing:-.01em;margin:1.75rem 0 1rem}
+h2{font-size:1rem;font-weight:650;margin:0 0 .5rem}
+p{margin:.5rem 0}
+.mono{font-family:var(--mono);font-variant-ligatures:none;overflow-wrap:anywhere}
+.big{font-size:1.02rem;letter-spacing:.01em}
+.notice{border:1px solid var(--warn);border-radius:10px;padding:12px 14px;margin:0 0 1rem;background:var(--panel)}
+.notice.bad{border-color:var(--bad)}.notice h2{margin:0 0 .3rem;font-size:1rem}.notice p{margin:.3rem 0;color:var(--mute);font-size:.92rem}.notice .lbl{font-size:.82rem;color:var(--mute);margin-top:.5rem}.notice button{margin-top:.7rem}
+footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--mute);font-size:.86rem}footer .hex{font-size:.86rem;margin:.25rem 0;color:var(--ink)}
+a.ext{color:var(--ok);text-underline-offset:2px}
+.hex .ox{color:var(--mute)}.hex .hb{color:var(--ok)}
+button{font:inherit;color:inherit}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.primary,.quiet{border-radius:8px;padding:.7rem 1rem;border:1px solid var(--ink);background:var(--ink);color:var(--bg);font-weight:600}
+.quiet{background:transparent;color:var(--ink);border-color:var(--line);font-weight:500}
+button:focus-visible,summary:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid var(--ok);outline-offset:2px}
+video{width:100%;border-radius:10px;margin-top:12px;background:#000;aspect-ratio:4/3;object-fit:cover}
+textarea{width:100%;min-height:5.5rem;margin:.5rem 0;padding:.6rem;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font:13px/1.4 var(--mono)}
+details>summary{cursor:pointer;color:var(--mute);padding:.4rem 0}
+#status{margin:.9rem 0 .3rem;color:var(--mute);min-height:1.5em}
+#status[data-kind=good]{color:var(--ok)}#status[data-kind=bad]{color:var(--bad)}
+progress{width:100%;height:6px;accent-color:var(--ok)}
+label.switch{display:flex;gap:.5rem;align-items:flex-start;color:var(--mute);font-size:.92rem;margin-top:.75rem}
+section{margin:1.5rem 0}
+.facts .addr,.call{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:.5rem 0}
+.role,.on,.idx,.src,.hint,.argname{color:var(--mute);font-size:.86rem}
+.tag{display:block;width:100%;text-align:left;margin-top:.45rem;padding:.35rem .55rem;border-radius:6px;border:1px solid var(--line);background:transparent;font-size:.86rem}
+.tag.new{color:var(--warn);border-color:currentColor}.tag.known{color:var(--ok)}
+.plain{color:var(--mute)}
+.call{margin-left:calc(var(--d,0)*10px)}
+.callhead{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline;margin-bottom:.35rem}
+.fn{font-family:var(--mono);font-weight:650;font-size:1.05rem}
+.flag{font-size:.82rem;border:1px solid currentColor;border-radius:999px;padding:0 .5rem;color:var(--warn)}
+.arg{display:grid;grid-template-columns:1fr;gap:0;margin-top:.55rem}
+.argval{font-size:.95rem}
+.hint{display:block}
+.src{margin-top:.6rem}
+.idx{margin:.9rem 0 0}
+.note{font-size:.9rem;margin-top:.4rem}.bad{color:var(--bad)}.hint.good{color:var(--ok)}
+.raw{font-size:.78rem;max-height:12rem;overflow:auto}
+.hash{border-top:2px solid var(--ink);padding-top:1rem}
+.hash .lead,.confirm .lead{color:var(--mute);margin-top:0}
+.hashgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:.55rem .25rem;font-size:clamp(1.15rem,5.6vw,1.6rem);font-weight:600;letter-spacing:.04em;margin-top:.75rem}
+.hashgrid span:nth-child(8n+5),.hashgrid span:nth-child(8n+6),.hashgrid span:nth-child(8n+7),.hashgrid span:nth-child(8n+8){color:var(--ok)}
+.confirm .primary{width:100%}
+.code{font-size:2.6rem;font-weight:650;letter-spacing:.12em;margin:.25rem 0 .5rem}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<main>
+<div id="notice" hidden></div>
+<header>
+  <h1>Countersign</h1>
+  <p>Read what a transaction does on this phone, then match its hash on your hardware wallet.</p>
+  <p class="alpha">Alpha 0.1. Not reviewed. Use alongside your normal checks.</p>
+</header>
+<div class="row">
+  <button id="scan" class="primary" type="button">Scan the code</button>
+</div>
+<video id="video" playsinline muted hidden></video>
+<details>
+  <summary>Paste instead</summary>
+  <textarea id="paste" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Frames or a transaction in JSON form"></textarea>
+  <button id="read" class="quiet" type="button">Read what I pasted</button>
+</details>
+<label class="switch"><input id="online" type="checkbox"> <span>Look up function names and the Safe's nonce from this phone. Off: built-in names only, nothing leaves the phone.</span></label>
+<div id="status" role="status"></div>
+<progress id="meter" value="0" max="1" hidden></progress>
+<div id="result" hidden></div>
+<footer id="copy" data-version="__VERSION__"></footer>
+</main>
+<script>/*__BUNDLE__*/</script>
+</body>
+</html>

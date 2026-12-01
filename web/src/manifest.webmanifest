@@ -1,0 +1,14 @@
+{
+  "name": "Countersign",
+  "short_name": "Countersign",
+  "description": "Read what a transaction does on this phone, then match its hash on your hardware wallet.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f1513",
+  "theme_color": "#0f1513",
+  "icons": [
+    { "src": "icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

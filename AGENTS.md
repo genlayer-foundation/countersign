@@ -1,0 +1,50 @@
+# Countersign: instructions for an agent
+
+Read `README.md` first. This file says what you do and what you leave to the person signing.
+
+## Your part: stage only
+
+```
+csign stage tx --chain <eth|base|bnb|xlayer|genlayer> --from <sender> --to <addr> --path "<ledger derivation path>" \
+  [--value 0.01ether] [--sig 'transfer(address,uint256)' -- <args>] [--data 0x…]
+csign stage tx --chain <c> --from <sender> --path "…" --create --code-file <artifact.json | hex file> \
+  [--sig 'constructor(address,uint256)' -- <args>]          # deploy a contract (or --data 0x… for the code)
+csign stage safe-exec --chain <c> --from <sender> --path "…" <safeTxHash>
+csign stage safe-sign --signer <owner> --path "…" <request-payload.json>
+csign list
+```
+
+`stage` fixes nonce, gas and fees, simulates, signs nothing, and prints a bundle id. If `csign` is not on the path, use `node ~/Dev/countersign/cli/csign.mjs`.
+
+Deploying a contract: `--create` in place of `--to`. The code comes from a compiler artifact (`bytecode.object`), a hex file or `--data`; constructor values are appended from `--sig 'constructor(types)' -- values`. Staging prints the address the contract will get (it follows from the sender and its nonce). The phone shows that address, the code size, a fingerprint of the code and the constructor values it finds after the compiler's end marker; it cannot read what the code does. Give the person the keccak256 of the creation data from the build so they have something to compare the fingerprint with, and say which build it is. A large contract makes a long QR sequence (roughly 3 frames per 1,000 bytes).
+
+After staging, tell the person in plain words what you staged (chain, sender, recipient, amount, function) and give them the one command below. Do not present your description or any hash as something to trust: what they rely on is the phone.
+
+## The person's part: one command
+
+They run this themselves, in their own terminal:
+
+```
+csign sign <id>
+```
+
+It shows the animated QR and sends the transaction to the Ledger at the same moment. They scan the QR with the verifier page, read the transaction there, compare the Ledger screen with the phone, and approve or reject on the device. The tool then checks the signed result against the staged transaction and publishes it. `--no-publish` stops after signing; `csign show <id>` shows only the QR.
+
+Verifier page: the address in the README's Setup section. The person opens it on their phone; you never open it for them.
+
+Never run `csign sign` or `csign publish` yourself, and never unlock or act on the device.
+
+## Signers
+
+With a Ledger, `csign sign` sends the transaction to the device itself over USB, not through `cast`. For a transfer or approval of a token on Ledger's list, the device is first given Ledger's signed description and then shows token, amount and recipient; say so when you stage one, so the person knows what to expect on the device. For any other token or call the device shows less and the person matches the hash (shown for token calls from Ethereum app 1.24.0). The tool says which case it is under the QR. `csign ledger` prints app version and address and only reads; the person runs it. `--via-cast` is the old route if the direct one fails.
+
+Default is a Ledger (`--ledger`, with `--path`). Any wallet `cast` can drive works, given at stage or at sign: `--trezor`, `--account <name>` or `--keystore <file>` (with `--password-file` or a prompt), `--aws`, `--gcp`, `--turnkey`, `--interactive`. Raw keys, seed phrases and passwords on the command line are refused; do not work around that.
+
+Only a hardware wallet has its own screen to compare with the phone. With any other signer the tool shows the QR, waits for Enter, then signs: the phone is then a reading aid, not protection against a compromised computer. Say so when you stage for such a signer.
+
+## Rules
+
+- A staged bundle goes stale: the nonce is fixed. If the sender sends anything else first, stage again.
+- One device per signing. If two Ledgers are plugged in, name which one in your message.
+- Safe transactions executed from a non-owner key are safer than from an owner key; `stage safe-exec` notes when the sender is an owner.
+- Status as of 30 Nov 2026: on a Ledger Stax with Ethereum app 1.24.0, a USDT transfer over the direct path was shown by the device itself: recipient, amount and a transaction hash equal to the phone's (one run, not published). Before 1.24.0 the device showed only the sender and the maximum fee for token calls. For a token Ledger does not list (GEN) the device shows no token or amount, only a hash, which equalled the phone's in one run (blind signing off, not published). Such transfers and other contract calls rest on matching the hash alone; other contract calls have not been run on 1.24.0. Tell the person: if the device shows no hash, reject. Report anything that does not match, word for word, and stop.

@@ -1,0 +1,364 @@
+#!/usr/bin/env node
+// csign: stage a transaction, show it to the verifier as an animated QR, sign exactly what was staged.
+// The staging side never sends labels or descriptions to the verifier, only the raw transaction fields.
+// Hashing and signing here go through Foundry's `cast`; the verifier uses separate code on a separate device.
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { deflateRawSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import QRCode from 'qrcode';
+import * as L from './ledger.mjs';
+
+const HOME = process.env.COUNTERSIGN_HOME || join(homedir(), '.countersign');
+const DIR = join(HOME, 'bundles'); mkdirSync(DIR, { recursive: true });
+const CHAINS = {
+  eth: { id: 1, rpc: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'], maxFee: '2gwei', tip: '0.1gwei', safe: 'eth' },
+  base: { id: 8453, rpc: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'base' },
+  bnb: { id: 56, rpc: ['https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com'], maxFee: '1gwei', tip: '0.05gwei', safe: 'bnb' },
+  xlayer: { id: 196, rpc: ['https://rpc.xlayer.tech'], maxFee: '5gwei', tip: '0.1gwei', safe: null },
+  genlayer: { id: 42424242, rpc: ['https://rpc.chain.genlayer.com'], maxFee: '1gwei', tip: '0.01gwei', safe: 'getherium-testnet' },
+};
+const Z = '0x0000000000000000000000000000000000000000';
+const MSCO = ['0x9641d764fc13c8B624c04430C7356C1C7C8102e2', '0xA83c336B20401Af773B6219BA5027174338D1836'].map((a) => a.toLowerCase());
+const stop = (m) => { console.error('STOP: ' + m); process.exit(1); };
+const cast = (...a) => { try { return execFileSync('cast', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (e) { throw new Error((e.stderr || e.message).toString().trim().split('\n').slice(-3).join(' ')); } };
+const lc = (s) => s.toLowerCase();
+const first = (s) => s.split(/\s+/)[0];
+const wei = (v) => (/^\d+$/.test(v) ? v : first(cast('to-wei', v.replace(/(ether|gwei)$/, ''), /gwei$/.test(v) ? 'gwei' : 'ether')));
+const keccak = (hex) => cast('keccak', hex);
+export const code = (hash) => { const d = keccak('0x' + Buffer.from('countersign-code:').toString('hex') + hash.slice(2)); return String(parseInt(d.slice(2, 10), 16) % 1000000).padStart(6, '0'); };
+
+function parse(argv) {
+  const o = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--') { o._.push(...argv.slice(i + 1)); break; }
+    if (/^--[a-z-]+$/.test(a) && !['--publish', '--no-publish', '--no-show', '--force', '--create', '--via-cast', '--frames', '--once', '--ledger', '--trezor', '--aws', '--gcp', '--turnkey', '--interactive'].includes(a)) o[a.slice(2)] = argv[++i];
+    else if (a.startsWith('--')) o[a.slice(2)] = true; else o._.push(a);
+  }
+  return o;
+}
+// ---------- signer: any wallet `cast` can drive ----------
+// Secrets never go on the command line or into a bundle: raw keys, seed phrases and passwords are refused here.
+const W_KINDS = ['ledger', 'trezor', 'aws', 'gcp', 'turnkey', 'interactive'];
+const W_VALUED = ['account', 'keystore', 'password-file', 'path', 'mnemonic-index'];
+function pickWallet(o) {
+  for (const bad of ['private-key', 'mnemonic', 'mnemonic-passphrase', 'password']) if (o[bad] !== undefined) stop(`--${bad} is refused: it would put a secret in your shell history. Use --interactive (cast asks for the key), --account/--keystore (with --password-file or a prompt), or a hardware wallet.`);
+  const w = {}; for (const k of [...W_KINDS, ...W_VALUED]) if (o[k] !== undefined) w[k] = o[k];
+  return w;
+}
+function walletOf(o, rec) {
+  const now = pickWallet(o); const w = Object.keys(now).some((k) => k !== 'path' && k !== 'mnemonic-index' && k !== 'password-file') ? now : { ...(rec.local.wallet || (rec.local.path ? { path: rec.local.path } : {})), ...now };
+  const kinds = [...W_KINDS.filter((k) => w[k]), ...(w.account ? ['account'] : []), ...(w.keystore ? ['keystore'] : [])];
+  if (kinds.length > 1) stop('more than one signer given: ' + kinds.join(', '));
+  const kind = kinds[0] || 'ledger'; const args = [];
+  if (W_KINDS.includes(kind)) args.push('--' + kind); else args.push('--' + kind, w[kind]);
+  if (w['password-file']) args.push('--password-file', w['password-file']);
+  if (w.path) args.push('--mnemonic-derivation-path', w.path);
+  if (w['mnemonic-index'] !== undefined) args.push('--mnemonic-index', String(w['mnemonic-index']));
+  return { kind, args, raw: w, hardware: kind === 'ledger' || kind === 'trezor' };
+}
+function chainOf(name) { const c = CHAINS[name]; if (!c) stop(`unknown chain "${name}" (known: ${Object.keys(CHAINS).join(', ')})`); return c; }
+function checksummed(a, what) { if (!/^0x[0-9a-fA-F]{40}$/.test(a || '')) stop(`${what} is not an address`); if (cast('to-check-sum-address', a) !== a) stop(`${what} is not in checksum form: ${a}`); return a; }
+function onAllNodes(c, fn) { const r = c.rpc.map(fn); if (r.some((x) => x !== r[0])) stop('nodes disagree: ' + r.join(' / ')); return r[0]; }
+const file = (id) => join(DIR, id + '.json');
+function load(id) {
+  if (!id) stop('which bundle? give its id (see `csign list`)');
+  const hit = readdirSync(DIR).filter((f) => f.startsWith(id) && f.endsWith('.json'));
+  if (hit.length !== 1) stop(hit.length ? 'that id matches several bundles' : 'no bundle with that id');
+  return JSON.parse(readFileSync(join(DIR, hit[0]), 'utf8'));
+}
+const save = (rec) => writeFileSync(file(rec.id), JSON.stringify(rec, null, 1));
+
+// ---------- stage ----------
+function stageTx(c, chainKey, from, to, valueWei, data, path, extra = {}) {
+  const rpc = c.rpc[0];
+  if (cast('chain-id', '--rpc-url', rpc) !== String(c.id)) stop('node is not on the expected chain');
+  const nonce = onAllNodes(c, (u) => cast('nonce', '--rpc-url', u, from));
+  const target = to === null ? ['--create', data] : [to, ...(data !== '0x' ? [data] : [])]; // to === null: contract creation
+  if (data !== '0x') { try { cast('call', '--rpc-url', rpc, '--from', from, '--value', valueWei, ...target); } catch (e) { stop('simulation reverted: ' + e.message); } }
+  const est = cast('estimate', '--rpc-url', rpc, '--from', from, '--value', valueWei, ...target);
+  const gasLimit = String(extra.gasLimit || Math.floor(Number(est) * 1.5));
+  const maxFee = wei(extra.maxFee || c.maxFee), tip = wei(extra.tip || c.tip);
+  const raw = cast('mktx', '--raw-unsigned', '--rpc-url', rpc, '--chain', String(c.id), '--from', from, '--nonce', nonce, '--gas-limit', gasLimit,
+    '--gas-price', maxFee, '--priority-gas-price', tip, '--value', valueWei, ...target);
+  if (!raw.startsWith('0x02')) stop('the unsigned transaction is not EIP-1559; this version handles only those');
+  const hash = keccak(raw);
+  const bundle = { v: 1, kind: 'tx', chainId: c.id, from, to, value: valueWei, data, nonce, gasLimit, maxFeePerGas: maxFee, maxPriorityFeePerGas: tip };
+  const rec = { id: hash.slice(2, 14), hash, bundle, local: { chain: chainKey, path, wallet: extra.wallet, rawUnsigned: raw, stagedAt: new Date().toISOString(), estimate: est, ...(to === null ? { creates: cast('compute-address', '--nonce', nonce, from).split(/\s+/).pop() } : {}), ...extra.local } };
+  save(rec); return rec;
+}
+function cmdStage(o) {
+  const kind = o._[0];
+  if (kind === 'tx') {
+    const c = chainOf(o.chain); const from = checksummed(o.from, '--from');
+    if (o.create && o.to) stop('--create deploys a new contract and takes no --to');
+    const to = o.create ? null : checksummed(o.to, '--to (or --create to deploy a contract)');
+    let data = o.data || '0x';
+    if (o.create) {
+      // Code from --data or --code-file (hex text, or a compiler artifact with bytecode.object); constructor values via --sig 'constructor(types)' -- values.
+      if (o['code-file']) { const t = readFileSync(o['code-file'], 'utf8').trim(); let j = null; try { j = JSON.parse(t); } catch {} data = j ? (j.bytecode?.object ?? j.bytecode) : t; }
+      if (typeof data !== 'string' || !/^(0x)?([0-9a-fA-F]{2})+$/.test(data)) stop('--create needs the creation code: --data 0x… or --code-file <hex file or compiler artifact> (unlinked libraries are not handled)');
+      if (!data.startsWith('0x')) data = '0x' + data;
+      if (o.sig) data += cast('abi-encode', o.sig, ...o._.slice(1)).slice(2);
+      if ((data.length - 2) / 2 > 49152) stop('creation code is over the 49152-byte limit');
+    } else if (o.sig) data = cast('calldata', o.sig, ...o._.slice(1));
+    if (!/^0x([0-9a-fA-F]{2})*$/.test(data)) stop('--data is not hex');
+    const rec = stageTx(c, o.chain, from, to, wei(o.value || '0'), lc(data), o.path, { wallet: pickWallet(o), maxFee: o['max-fee'], tip: o.tip, gasLimit: o['gas-limit'], local: { call: o.sig ? `${o.create ? 'new contract, ' : ''}${o.sig} ${o._.slice(1).join(' ')}` : o.create ? 'new contract' : null } });
+    return report(rec);
+  }
+  if (kind === 'safe-exec') {
+    const c = chainOf(o.chain); if (!c.safe) stop('no Safe service configured for that chain');
+    const h = o._[1]; if (!/^0x[0-9a-fA-F]{64}$/.test(h || '')) stop('give the Safe transaction hash');
+    const from = checksummed(o.from, '--from');
+    const t = JSON.parse(execFileSync('curl', ['-sf', '-m', '20', `https://api.safe.global/tx-service/${c.safe}/api/v1/multisig-transactions/${h}/`], { encoding: 'utf8' }));
+    if (t.isExecuted) stop('Safe\'s service says it is already executed');
+    const safe = cast('to-check-sum-address', t.safe); const rpc = c.rpc[0];
+    const sNonce = onAllNodes(c, (u) => first(cast('call', '--rpc-url', u, safe, 'nonce()(uint256)')));
+    if (String(t.nonce) !== sNonce) stop(`Safe nonce on chain is ${sNonce}, the transaction has ${t.nonce}`);
+    const thr = Number(first(cast('call', '--rpc-url', rpc, safe, 'getThreshold()(uint256)')));
+    const cs = [...t.confirmations].sort((a, b) => (BigInt(a.owner) < BigInt(b.owner) ? -1 : 1));
+    if (cs.length < thr) stop(`only ${cs.length} signatures, threshold ${thr}`);
+    if (t.operation === 1 && !MSCO.includes(lc(t.to))) stop('delegate call to something other than MultiSendCallOnly');
+    const f = [t.to, String(t.value), t.data || '0x', String(t.operation), String(t.safeTxGas), String(t.baseGas), String(t.gasPrice), t.gasToken || Z, t.refundReceiver || Z];
+    const onchain = cast('call', '--rpc-url', rpc, safe, 'getTransactionHash(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,uint256)(bytes32)', ...f, String(t.nonce));
+    if (lc(onchain) !== lc(h)) stop('the Safe computes a different hash for these fields');
+    const sigs = '0x' + cs.map((x) => x.signature.slice(2)).join('');
+    const data = cast('calldata', 'execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes)', ...f, sigs);
+    if (cast('call', '--rpc-url', rpc, safe, 'isOwner(address)(bool)', from) === 'true') console.log('   note: the sending key is a Safe owner. A key that is not an owner is the safer choice for executions.');
+    const rec = stageTx(c, o.chain, from, safe, '0', lc(data), o.path, { wallet: pickWallet(o), maxFee: o['max-fee'], tip: o.tip, local: { safeTxHash: h, safeNonce: sNonce, signatures: cs.length } });
+    return report(rec);
+  }
+  if (kind === 'safe-sign') {
+    const p = JSON.parse(readFileSync(o._[1], 'utf8')); const s = p.safeTx;
+    const chainKey = Object.keys(CHAINS).find((k) => CHAINS[k].id === Number(p.chainId)); const c = chainOf(chainKey);
+    const signer = checksummed(o.signer, '--signer'); const safe = checksummed(p.safe, 'the Safe');
+    const st = { to: cast('to-check-sum-address', s.to), value: String(s.value), data: lc(s.data || '0x'), operation: Number(s.operation), safeTxGas: String(s.safeTxGas), baseGas: String(s.baseGas),
+      gasPrice: String(s.gasPrice), gasToken: cast('to-check-sum-address', s.gasToken), refundReceiver: cast('to-check-sum-address', s.refundReceiver), nonce: String(s.nonce) };
+    const rpc = c.rpc[0];
+    if (cast('call', '--rpc-url', rpc, safe, 'isOwner(address)(bool)', signer) !== 'true') stop('the signer is not an owner of this Safe');
+    const hash = onAllNodes(c, (u) => cast('call', '--rpc-url', u, safe, 'getTransactionHash(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,uint256)(bytes32)',
+      st.to, st.value, st.data, String(st.operation), st.safeTxGas, st.baseGas, st.gasPrice, st.gasToken, st.refundReceiver, st.nonce));
+    const bundle = { v: 1, kind: 'safe-sign', chainId: c.id, safe, signer, safeTx: st };
+    const rec = { id: hash.slice(2, 14), hash, bundle, local: { chain: chainKey, path: o.path, wallet: pickWallet(o), stagedAt: new Date().toISOString(), request: p.request || p.requestId || null } };
+    save(rec); return report(rec);
+  }
+  stop('stage what? tx | safe-exec | safe-sign');
+}
+function report(rec) {
+  const b = rec.bundle;
+  console.log(`staged ${rec.id}   (${b.kind} on ${rec.local.chain}, nothing signed)`);
+  if (b.kind === 'tx') {
+    console.log(`   from ${b.from}\n   to   ${b.to ?? `none: creates a contract at ${rec.local.creates}`}`);
+    console.log(`   value ${b.value} wei   nonce ${b.nonce}   gas limit ${b.gasLimit}   max fee ${b.maxFeePerGas} wei   tip ${b.maxPriorityFeePerGas} wei`);
+    if (rec.local.call) console.log(`   call ${rec.local.call}`);
+    if (rec.local.safeTxHash) console.log(`   executes Safe transaction ${rec.local.safeTxHash} (Safe nonce ${rec.local.safeNonce}, ${rec.local.signatures} signatures)`);
+    console.log(`   data ${b.data.slice(0, 74)}${b.data.length > 74 ? `… (${(b.data.length - 2) / 2} bytes)` : ''}`);
+    console.log(`   signing hash (this machine's own calculation): ${rec.hash}`);
+  } else {
+    console.log(`   Safe ${b.safe}   signer ${b.signer}   Safe nonce ${b.safeTx.nonce}`);
+    console.log(`   Safe transaction hash (computed by the Safe on chain): ${rec.hash}`);
+  }
+  console.log(`next:  csign sign ${rec.id}     (shows the QR for the phone and asks the signer)`);
+}
+
+// ---------- show ----------
+export function frames(rec, size) {
+  const payload = deflateRawSync(Buffer.from(JSON.stringify(rec.bundle)), { level: 9 }).toString('base64url');
+  const id = createHash('sha256').update(payload).digest('hex').slice(0, 8);
+  const n = Math.ceil(payload.length / size);
+  return Array.from({ length: n }, (_, i) => `CS1:${id}:${i + 1}:${n}:${payload.slice(i * size, (i + 1) * size)}`);
+}
+export function qrText(text, quiet = 3) {
+  const q = QRCode.create(text, { errorCorrectionLevel: 'L' }); const n = q.modules.size; const d = q.modules.data;
+  const dark = (x, y) => x >= 0 && y >= 0 && x < n && y < n && d[y * n + x];
+  const lines = [];
+  for (let y = -quiet; y < n + quiet; y += 2) {
+    let line = '\x1b[47m\x1b[30m';
+    for (let x = -quiet; x < n + quiet; x++) { const a = dark(x, y), b = dark(x, y + 1); line += a && b ? '█' : a ? '▀' : b ? '▄' : ' '; }
+    lines.push(line + '\x1b[0m');
+  }
+  return lines.join('\n');
+}
+// Animated QR. start() returns a stop function. Line wrap is off while it runs and every line is cleared to its
+// end, so a footer longer than the window cannot wrap, scroll the screen and pile up.
+function animate(rec, o, footer) {
+  const fr = frames(rec, Number(o.chunk || 360)); const ms = Number(o.ms || 220); let i = 0;
+  const out = process.stdout; out.write('\x1b[?25l\x1b[?7l\x1b[2J');
+  const draw = () => {
+    const cols = out.columns || 80; const rows = out.rows || 24;
+    const qr = qrText(fr[i]).split('\n'); const fits = qr.length + 2 <= rows;
+    const foot = [`${rec.id}   frame ${String(i + 1).padStart(String(fr.length).length)} of ${fr.length}`, footer].map((l) => ' ' + l.slice(0, cols - 2));
+    out.write('\x1b[H' + (fits ? qr : qr.slice(0, rows - 3)).map((l) => l + '\x1b[K').join('\n') + '\n' + foot.map((l) => l + '\x1b[K').join('\n') + (fits ? '' : '\n make this window taller or the text smaller: the code is cut off\x1b[K') + '\x1b[J');
+    i = (i + 1) % fr.length;
+  };
+  draw(); const timer = setInterval(draw, ms);
+  return () => { clearInterval(timer); out.write('\x1b[?7h\x1b[?25h\x1b[2J\x1b[H'); };
+}
+function showLoop(rec, o, footer = 'any key to stop') {
+  return new Promise((res) => {
+    const stopAnim = animate(rec, o, footer);
+    const end = (d) => { stopAnim(); process.removeListener('SIGINT', end); if (process.stdin.isTTY) process.stdin.setRawMode(false); process.stdin.pause(); res(!!d && (d[0] === 13 || d[0] === 10)); };
+    process.on('SIGINT', end);
+    if (process.stdin.isTTY) { process.stdin.setRawMode(true); process.stdin.resume(); process.stdin.once('data', end); }
+  });
+}
+// Runs the signing command while the QR stays on screen. Ctrl-C cancels both.
+async function runWithQr(rec, o, args, w) {
+  const tty = !o['no-show'] && process.stdout.isTTY && process.stdin.isTTY;
+  if (!w.hardware) {
+    // No device screen to gate the signature, and cast may need the keyboard for a password: QR first, Enter, then sign.
+    if (tty && !(await showLoop(rec, o, 'No device screen for this signer. Read it on the phone. Enter signs, any other key cancels.'))) stop('cancelled; nothing was signed');
+    const r = spawnSync('cast', args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe'] });
+    return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+  }
+  const name = w.kind === 'trezor' ? 'Trezor' : 'Ledger';
+  return new Promise((res) => {
+    const stopAnim = tty ? animate(rec, o, `On the ${name} now. Compare with the phone. Ctrl-C cancels.`) : () => {};
+    const child = spawn('cast', args, { stdio: ['ignore', 'pipe', 'pipe'] }); let stdout = '', stderr = '';
+    child.stdout.on('data', (d) => (stdout += d)); child.stderr.on('data', (d) => (stderr += d));
+    const onInt = () => child.kill('SIGINT'); process.on('SIGINT', onInt);
+    child.on('close', (status) => { process.removeListener('SIGINT', onInt); stopAnim(); res({ status, stdout, stderr }); });
+  });
+}
+async function cmdShow(o) {
+  const rec = load(o._[0]);
+  if (o.frames) { console.log(frames(rec, Number(o.chunk || 360)).join('\n')); return; }
+  if (o.once) { console.log(qrText(frames(rec, Number(o.chunk || 360))[0])); return; }
+  await showLoop(rec, o); process.exit(0);
+}
+
+// ---------- sign ----------
+const ledgerPath = (w) => w.path || (w['mnemonic-index'] !== undefined ? `m/44'/60'/${w['mnemonic-index']}'/0/0` : "m/44'/60'/0'/0/0");
+const older = (v, than) => { const a = v.split('.').map(Number), b = than.split('.').map(Number); for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i]; return false; };
+// Signs on the Ledger over USB without cast, so the device can first be given Ledger's signed description of the token.
+// Returns the signed transaction, or null when the USB library is missing (the caller then uses cast).
+async function signOnLedger(rec, o, w) {
+  const b = rec.bundle; const raw = rec.local.rawUnsigned; const path = ledgerPath(w.raw);
+  if (!(await L.available())) { console.log('   the USB library (node-hid) is not installed: signing through cast, which gives the device no token description'); return null; }
+  if (!raw || keccak(raw) !== rec.hash) stop('the staged record does not hold the unsigned transaction it was staged with; stage again');
+  let d; try { d = await L.deviceFor(b.from, path); } catch (e) { stop(e.message + '\n   (--via-cast signs through cast as before)'); }
+  let note;
+  try {
+    const cfg = await d.config(); let desc = null;
+    if (L.isTokenCall(b.to, b.data)) {
+      const t = await L.tokenDescription(b.chainId, b.to, join(DIR, `ledger-tokens-${b.chainId}.json`));
+      if (t.state === 'found') { desc = t; note = `The Ledger (app ${cfg.version}) is given Ledger's description of ${t.ticker}: it should show the token, amount and recipient.`; }
+      else note = `No Ledger description for this token (${t.state === 'not-listed' ? "not on Ledger's list" : t.state === 'no-list' ? 'Ledger has no list for this chain' : "Ledger's list could not be fetched"}): the Ledger shows less.` + (older(cfg.version, '1.24.0') ? ` App ${cfg.version} does not show the hash for token calls; 1.24.0 does.` : ' Match the hash.');
+    } else note = b.data === '0x' ? `On the Ledger (app ${cfg.version}): it shows the recipient and amount.` : `On the Ledger (app ${cfg.version}): a contract call, so match the hash.`;
+    if (b.data !== '0x' && !desc && !cfg.blindSigning) note += ' Blind signing is off on the device: it may refuse this call.';
+    const tty = !o['no-show'] && process.stdout.isTTY && process.stdin.isTTY;
+    if (!tty) console.log('   ' + note);
+    const stopAnim = tty ? animate(rec, o, note + ' Compare with the phone. Ctrl-C cancels.') : () => {};
+    const onInt = () => { stopAnim(); d.close().finally(() => stop('cancelled here; if the Ledger still shows the transaction, reject it there')); }; process.on('SIGINT', onInt);
+    try { const r = await L.signTransaction(d, path, raw, desc); stopAnim(); if (desc && !r.described) console.log('   note: the device did not accept the token description'); return r.signed; }
+    catch (e) { stopAnim(); stop('not signed: ' + e.message); }
+    finally { process.removeListener('SIGINT', onInt); }
+  } finally { await d.close(); }
+}
+// Lists the connected Ledgers: app version, whether blind signing is on, and the address at a path. Reads only.
+async function cmdLedger(o) {
+  const path = ledgerPath(o); const all = await L.devices(); if (!all.length) stop('no Ledger is connected');
+  for (const d of all) {
+    const name = d.info.product || 'Ledger';
+    if (d.error) { console.log(`${name}: ${d.error}`); continue; }
+    try { const cfg = await d.config(); console.log(`${name}: Ethereum app ${cfg.version}, blind signing ${cfg.blindSigning ? 'on' : 'off'}\n   ${path}  ${cast('to-check-sum-address', await d.address(path))}`); if (older(cfg.version, '1.24.0')) console.log('   this app version does not show the transaction hash for token transfers and approvals; 1.24.0 does'); }
+    catch (e) { console.log(`${name}: ${e.message}`); }
+    await d.close();
+  }
+}
+async function cmdSign(o) {
+  const rec = load(o._[0]); const b = rec.bundle; const c = chainOf(rec.local.chain); const rpc = c.rpc[0];
+  const w = walletOf(o, rec);
+  if (rec.signed && !o.force) stop('already signed; use `csign publish`');
+  if (b.kind === 'tx') {
+    if (cast('nonce', '--rpc-url', rpc, b.from) !== b.nonce) stop('the account nonce has moved since staging; stage again');
+    let signed = w.kind === 'ledger' && !o['via-cast'] ? await signOnLedger(rec, o, w) : null;
+    if (signed === null) {
+      const r = await runWithQr(rec, o, ['mktx', '--rpc-url', rpc, '--chain', String(c.id), ...w.args, '--from', b.from, '--nonce', b.nonce, '--gas-limit', b.gasLimit,
+        '--gas-price', b.maxFeePerGas, '--priority-gas-price', b.maxPriorityFeePerGas, '--value', b.value, ...(b.to === null ? ['--create', b.data] : [b.to, ...(b.data !== '0x' ? [b.data] : [])])], w);
+      if (r.status !== 0) stop('not signed' + (r.stderr.trim() ? ':\n' + r.stderr.trim().split('\n').slice(-4).join('\n') : ''));
+      signed = r.stdout.trim();
+    }
+    let t = JSON.parse(cast('decode-transaction', signed, '--json')); if (typeof t === 'string') t = JSON.parse(t);
+    const n = (x) => BigInt(x).toString();
+    const same = lc(t.signer) === lc(b.from) && lc(t.to || '') === lc(b.to || '') && lc(t.input) === b.data && n(t.nonce) === b.nonce && n(t.gas) === b.gasLimit && n(t.chainId) === String(b.chainId) &&
+      n(t.value) === b.value && t.type === '0x2' && n(t.maxFeePerGas) === b.maxFeePerGas && n(t.maxPriorityFeePerGas) === b.maxPriorityFeePerGas && !(t.accessList || []).length;
+    if (!same) stop('the signed transaction differs from the staged one. Not kept, not published.');
+    rec.signed = signed; rec.txid = t.hash; save(rec);
+    console.log('   signed; the result equals the staged transaction field by field');
+    if (o['no-publish']) { console.log(`next:  csign publish ${rec.id}`); return; }
+    return cmdPublish({ _: [rec.id] });
+  } else {
+    const s = b.safeTx; const tmp = mkdtempSync(join(tmpdir(), 'csign-'));
+    const typed = { types: { EIP712Domain: [{ name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' }],
+      SafeTx: [['to', 'address'], ['value', 'uint256'], ['data', 'bytes'], ['operation', 'uint8'], ['safeTxGas', 'uint256'], ['baseGas', 'uint256'], ['gasPrice', 'uint256'], ['gasToken', 'address'], ['refundReceiver', 'address'], ['nonce', 'uint256']].map(([name, type]) => ({ name, type })) },
+      primaryType: 'SafeTx', domain: { chainId: String(b.chainId), verifyingContract: b.safe }, message: { ...s } };
+    const tf = join(tmp, 'typed.json'); writeFileSync(tf, JSON.stringify(typed));
+    try {
+      const r = await runWithQr(rec, o, ['wallet', 'sign', ...w.args, '--data', '--from-file', tf], w);
+      if (r.status !== 0) stop('not signed' + (r.stderr.trim() ? ':\n' + r.stderr.trim().split('\n').slice(-4).join('\n') : ''));
+      const sig = r.stdout.trim();
+      try { cast('wallet', 'verify', '--address', b.signer, '--no-hash', rec.hash, sig); } catch { stop('the signature is not from the expected owner over the Safe transaction hash. Not kept.'); }
+      rec.signed = sig; save(rec); console.log('   signed; the signature is from the expected owner over the staged hash');
+      console.log(`next:  csign publish ${rec.id}   (posts the signature to Safe's service)`);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  }
+}
+
+// ---------- publish ----------
+function cmdPublish(o) {
+  const rec = load(o._[0]); const b = rec.bundle; const c = chainOf(rec.local.chain); const rpc = c.rpc[0];
+  if (!rec.signed) stop('not signed yet');
+  if (b.kind === 'tx') {
+    const txid = cast('publish', '--async', '--rpc-url', rpc, rec.signed).replace(/["\s]/g, '');
+    if (!/^0x[0-9a-f]{64}$/i.test(txid)) stop('unexpected answer from the node: ' + txid);
+    console.log('published ' + txid);
+    const r = JSON.parse(cast('receipt', '--rpc-url', rpc, txid, '--confirmations', '1', '--json'));
+    console.log(`   status ${r.status === '0x1' ? 'success' : 'FAILED'}   block ${BigInt(r.blockNumber)}   gas used ${BigInt(r.gasUsed)}`);
+    if (b.to === null) console.log(lc(r.contractAddress || '') === lc(rec.local.creates) ? `   contract created at ${rec.local.creates}` : `   WARNING: the node reports the contract at ${r.contractAddress}, staging expected ${rec.local.creates}`);
+    rec.published = { txid, block: BigInt(r.blockNumber).toString(), status: r.status, ...(b.to === null ? { contract: r.contractAddress } : {}) }; save(rec);
+  } else {
+    if (!c.safe) stop('no Safe service configured for that chain');
+    const s = b.safeTx; const api = `https://api.safe.global/tx-service/${c.safe}/api`;
+    const head = spawnSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '-m', '20', `${api}/v1/multisig-transactions/${rec.hash}/`], { encoding: 'utf8' }).stdout;
+    const post = (url, body) => spawnSync('curl', ['-s', '-m', '30', '-o', '/dev/stderr', '-w', '%{http_code}', '-X', 'POST', '-H', 'content-type: application/json', '--data', JSON.stringify(body), url], { encoding: 'utf8' });
+    const r = head === '200' ? post(`${api}/v1/multisig-transactions/${rec.hash}/confirmations/`, { signature: rec.signed })
+      : post(`${api}/v2/safes/${b.safe}/multisig-transactions/`, { safe: b.safe, to: s.to, value: s.value, data: s.data === '0x' ? null : s.data, operation: s.operation, gasToken: s.gasToken,
+        safeTxGas: Number(s.safeTxGas), baseGas: Number(s.baseGas), gasPrice: s.gasPrice, refundReceiver: s.refundReceiver, nonce: Number(s.nonce), contractTransactionHash: rec.hash, sender: b.signer, signature: rec.signed });
+    if (r.stdout !== '201') stop(`Safe's service answered HTTP ${r.stdout}: ${(r.stderr || '').slice(0, 400)}`);
+    console.log(head === '200' ? 'signature added to the queued transaction' : 'transaction proposed with this signature'); rec.published = { at: new Date().toISOString() }; save(rec);
+  }
+}
+function cmdList() {
+  for (const f of readdirSync(DIR).filter((x) => x.endsWith('.json'))) { const r = JSON.parse(readFileSync(join(DIR, f), 'utf8'));
+    console.log(`${r.id}  ${r.bundle.kind.padEnd(9)} ${r.local.chain.padEnd(8)} ${r.published ? 'published' : r.signed ? 'signed   ' : 'staged   '} ${r.local.stagedAt}  ${r.local.call || r.local.safeTxHash || r.local.request || ''}`); }
+}
+
+const HELP = `csign stage tx --chain <eth|base|bnb|xlayer|genlayer> --from <addr> --to <addr> [--value 0.1ether] [--sig 'f(type,..)' -- args..] [--data 0x..] [--path "m/44'/60'/1'/0/0"]
+csign stage tx --chain <c> --from <addr> --create (--code-file <artifact.json|hex file> | --data 0x..) [--sig 'constructor(type,..)' -- args..]   deploy a contract
+csign stage safe-exec --chain <c> --from <addr> [--path ..] <safeTxHash>     execute a fully signed Safe transaction
+csign stage safe-sign --signer <owner> [--path ..] <request-payload.json>    sign a Safe transaction as an owner
+csign show <id> [--frames] [--chunk 360] [--ms 220]                          only the QR (or the frames as text), nothing signed
+csign sign <id> [--no-publish] [--no-show]                                   one flow: QR on screen while the Ledger waits; signs, checks the result, publishes
+csign publish <id>
+csign list
+csign ledger [--path "m/44'/60'/1'/0/0"]   connected Ledgers: app version, blind signing, address at the path (reads only)
+
+With a Ledger, a transaction is sent to the device directly over USB, with Ledger's signed description of the token
+when it is a transfer or approval of a listed token, so the device shows token, amount and recipient. --via-cast signs through cast instead.
+
+signer, at stage or at sign (default --ledger):  --ledger | --trezor  [--path "m/44'/60'/1'/0/0" | --mnemonic-index n]
+   --account <name> | --keystore <file>  [--password-file f]     --aws | --gcp | --turnkey     --interactive
+   Only a hardware wallet gives a second screen to compare with the phone. Raw keys and seed phrases on the command line are refused.`;
+const [cmd, ...rest] = process.argv.slice(2);
+if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('csign')) {
+  const o = parse(rest);
+  try {
+    if (cmd === 'stage') cmdStage(o); else if (cmd === 'show') await cmdShow(o); else if (cmd === 'sign') await cmdSign(o);
+    else if (cmd === 'publish') cmdPublish(o); else if (cmd === 'list') cmdList(); else if (cmd === 'ledger') await cmdLedger(o); else console.log(HELP);
+  } catch (e) { stop(e.message); }
+}

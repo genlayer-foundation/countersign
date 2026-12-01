@@ -1,0 +1,27 @@
+{
+  "name": "countersign",
+  "version": "0.1.0-alpha.1",
+  "type": "module",
+  "description": "Stage a transaction on one machine, verify it independently on a second device, match the hash on the hardware wallet.",
+  "bin": {
+    "csign": "cli/csign.mjs"
+  },
+  "scripts": {
+    "build": "node web/build.mjs",
+    "test": "node test/run.mjs"
+  },
+  "dependencies": {
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@noble/hashes": "1.6.1",
+    "esbuild": "0.24.0",
+    "jsqr": "1.4.0",
+    "viem": "2.21.54"
+  },
+  "optionalDependencies": {
+    "node-hid": "3.4.0"
+  },
+  "license": "MIT",
+  "repository": "github:genlayer-foundation/countersign"
+}
