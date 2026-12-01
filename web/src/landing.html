@@ -256,34 +256,35 @@ footer a{color:var(--mute)}
     </div>
     <div class="wide">
       <h3>It always takes two</h3>
-      <p>Three parts are in play. Getting a bad transaction signed means compromising two of them at the same moment.</p>
+      <p>Three parts are in play. Any one of them can be compromised and nothing bad gets signed.</p>
       <dl class="parts">
-        <div><dt>Computer</dt><dd>The machine, the agent, <span class="mono">csign</span> and its npm package, any app front end.</dd></div>
-        <div><dt>Phone</dt><dd>The phone, the verifier page, and the site or IPFS gateway that serves it.</dd></div>
-        <div><dt>Wallet</dt><dd>The hardware wallet: its key and its own screen.</dd></div>
+        <div><dt>Phone</dt><dd>Your phone and the verifier page on it.</dd></div>
+        <div><dt>Computer</dt><dd>Your machine and the agent working on it.</dd></div>
+        <div><dt><span class="mono">csign</span></dt><dd>The command you installed from npm.</dd></div>
       </dl>
       <ul class="cases">
         <li>
-          <div class="trio"><span class="bad" aria-label="Computer compromised">&#x2715; Computer</span><span class="good" aria-label="Phone honest">&#x2713; Phone</span><span class="good" aria-label="Wallet honest">&#x2713; Wallet</span></div>
-          <p>The phone decodes what was really staged. The wrong call or address is on its screen, and you reject.</p>
+          <div class="trio"><span class="good" aria-label="Phone honest">&#x2713; Phone</span><span class="bad" aria-label="Computer compromised">&#x2715; Computer</span><span class="good" aria-label="csign honest">&#x2713; csign</span></div>
+          <p>The agent, or malware, changes the transaction. The phone shows what was really staged, and you reject.</p>
           <b class="safe">Nothing bad signed</b>
         </li>
         <li>
-          <div class="trio"><span class="good" aria-label="Computer honest">&#x2713; Computer</span><span class="bad" aria-label="Phone compromised">&#x2715; Phone</span><span class="good" aria-label="Wallet honest">&#x2713; Wallet</span></div>
-          <p>The phone can show you anything. The wallet still signs only the transaction the honest computer staged.</p>
+          <div class="trio"><span class="good" aria-label="Phone honest">&#x2713; Phone</span><span class="good" aria-label="Computer honest">&#x2713; Computer</span><span class="bad" aria-label="csign compromised">&#x2715; csign</span></div>
+          <p>A bad release of the command stages or sends something else. The phone reads the raw bytes itself and takes no description from <span class="mono">csign</span>.</p>
           <b class="safe">Nothing bad signed</b>
         </li>
         <li>
-          <div class="trio"><span class="bad" aria-label="Computer compromised">&#x2715; Computer</span><span class="bad" aria-label="Phone compromised">&#x2715; Phone</span><span class="good" aria-label="Wallet honest">&#x2713; Wallet</span></div>
-          <p>The phone lies to match what the computer staged, and the hashes agree. This is the one way through, and it takes both at once.</p>
+          <div class="trio"><span class="bad" aria-label="Phone compromised">&#x2715; Phone</span><span class="good" aria-label="Computer honest">&#x2713; Computer</span><span class="good" aria-label="csign honest">&#x2713; csign</span></div>
+          <p>The phone can show you anything. The wallet still signs only the transaction that was honestly staged.</p>
+          <b class="safe">Nothing bad signed</b>
+        </li>
+        <li>
+          <div class="trio"><span class="bad" aria-label="Phone compromised">&#x2715; Phone</span><span class="bad" aria-label="Computer or csign compromised">&#x2715; Computer or csign</span></div>
+          <p>The phone lies to match a transaction that was tampered with. This is the one way through: the phone and one of the other two, at the same moment.</p>
           <b class="unsafe">Not protected</b>
         </li>
-        <li>
-          <div class="trio"><span class="plain">Computer</span><span class="plain">Phone</span><span class="bad" aria-label="Wallet compromised">&#x2715; Wallet</span></div>
-          <p>The key is gone, whatever you use to prepare or read a transaction.</p>
-          <b class="unsafe">Out of scope</b>
-        </li>
       </ul>
+      <p class="dim">The hardware wallet is the one part assumed sound. If its key is gone, no tool helps.</p>
     </div>
     <div class="wide">
       <h3>Two ways to open the verifier</h3>
