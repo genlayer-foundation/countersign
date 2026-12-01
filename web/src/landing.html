@@ -39,12 +39,12 @@ a:focus-visible{outline:2px solid var(--ok);outline-offset:3px;border-radius:4px
 .termbar{display:flex;justify-content:space-between;padding:8px 14px;font-size:.82rem;color:var(--mute);border-bottom:1px dashed var(--line)}
 .term pre{margin:0;padding:12px 14px;border:0;border-radius:0;background:transparent;max-width:none;font-size:.8rem;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);opacity:.8}
 .who2{color:var(--ok)}.dim{color:var(--mute)}
-.wire{justify-self:center;text-align:center;color:var(--ink);font-size:.86rem;font-weight:600;padding:34px 0 12px;position:relative;line-height:1.35}
+.wire{text-align:center;color:var(--ink);font-size:.86rem;font-weight:600;padding:34px 0 8px;position:relative;line-height:1.35}
+.cord{flex:1;min-height:18px;border-left:1px solid var(--mute);margin-bottom:8px}
 .wire span{color:var(--mute);font-weight:400}
 .wire::before{content:"";position:absolute;left:50%;top:0;height:28px;border-left:1px solid var(--mute)}
-.wire.first{grid-area:2/1}.wire.second{grid-area:2/3}
-.dev{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;min-width:0}
-.dev.phone{grid-area:3/1}.dev.wallet{grid-area:3/3}
+.dev{display:flex;flex-direction:column;align-items:center;min-width:0}
+.dev.phone{grid-area:2/1}.dev.wallet{grid-area:2/3}
 .cap{margin:.9rem 0 0;font-size:.9rem;color:var(--mute);text-align:center}
 .phonescreen{width:100%;max-width:19.5rem;background:var(--panel);border:7px solid var(--frame);border-radius:38px;padding:14px 16px 22px;box-shadow:0 18px 40px -24px rgba(0,0,0,.45)}
 :root{--frame:#1b2622;--eink:#e6e6df;--einkink:#161616}
@@ -67,7 +67,7 @@ a:focus-visible{outline:2px solid var(--ok);outline-offset:3px;border-radius:4px
 .inkrow>span{font-size:.78rem;color:#55554f}
 .ink .hashgrid{font-size:.98rem;gap:.25rem .6rem}
 .hold{border:1.5px solid var(--einkink);border-radius:999px;text-align:center;padding:.5rem;font-weight:600;font-size:.88rem}
-.eq{grid-area:3/2;display:flex;align-items:flex-end;justify-content:center;padding-bottom:6.4rem}
+.eq{grid-area:2/2;display:flex;align-items:flex-end;justify-content:center;padding-bottom:8.2rem}
 .eq span{font:600 1.5rem/1 var(--mono);color:var(--ok)}
 .verdict{grid-column:1/-1;margin:1.5rem 0 0;font-size:.98rem}
 .verdict b{font-weight:650}
@@ -118,10 +118,10 @@ footer a{color:var(--mute)}
 
 @media (max-width:760px){
   .bench{grid-template-columns:1fr}
-  .wire.first,.wire.second,.dev.phone,.dev.wallet,.eq{grid-area:auto}
+  .dev.phone,.dev.wallet,.eq{grid-area:auto}
   .eq{display:none}
-  .wire.first{order:1}.dev.phone{order:2}.wire.second{order:3}.dev.wallet{order:4}.verdict{order:5}
-  .wire.second{margin-top:10px}
+  .dev.wallet{margin-top:2.25rem;padding-top:1.5rem;border-top:1px dashed var(--line)}
+  .dev.wallet .wire{padding-top:0}.dev.wallet .wire::before{display:none}
   .steps{grid-template-columns:1fr 1fr}
   .model,.who{grid-template-columns:1fr}
   .scan{display:none}
@@ -160,9 +160,9 @@ footer a{color:var(--mute)}
 <span class="who2">     </span> <span class="dim">staged 9c41d2a07b3e. Nothing signed.</span>
 <span class="who2">you  </span> csign sign 9c41d2a07b3e</pre>
     </div>
-    <div class="wire first">QR code<br><span>raw fields, nothing else</span></div>
-    <div class="wire second">USB<br><span>the same bytes</span></div>
     <div class="dev phone">
+      <div class="wire">From the computer by QR code<br><span>raw fields, nothing else</span></div>
+      <div class="cord"></div>
       <div class="phonescreen">
         <div class="island"></div>
         <div class="app">Countersign</div>
@@ -177,6 +177,8 @@ footer a{color:var(--mute)}
     </div>
     <div class="eq" aria-hidden="true"><span>=</span></div>
     <div class="dev wallet">
+      <div class="wire">From the computer by USB<br><span>the same bytes</span></div>
+      <div class="cord"></div>
       <div class="ink">
         <div class="inktitle">Review transaction</div>
         <div class="inkrow"><span>Transaction hash</span><div class="mono hashgrid">__HASH_GRID__</div></div>
