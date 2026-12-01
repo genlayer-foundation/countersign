@@ -336,7 +336,7 @@ function cmdPublish(o) {
   }
 }
 function cmdList() {
-  for (const f of readdirSync(DIR).filter((x) => x.endsWith('.json'))) { const r = JSON.parse(readFileSync(join(DIR, f), 'utf8'));
+  for (const f of readdirSync(DIR).filter((x) => /^[0-9a-f]{12}\.json$/.test(x))) { const r = JSON.parse(readFileSync(join(DIR, f), 'utf8'));
     console.log(`${r.id}  ${r.bundle.kind.padEnd(9)} ${r.local.chain.padEnd(8)} ${r.published ? 'published' : r.signed ? 'signed   ' : 'staged   '} ${r.local.stagedAt}  ${r.local.call || r.local.safeTxHash || r.local.request || ''}`); }
 }
 
