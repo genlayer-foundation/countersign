@@ -1,6 +1,6 @@
 # Countersign
 
-> **Alpha, not reviewed.** Used on a handful of real transactions with one Ledger Stax. No outside security review. The protection it describes holds only with a hardware wallet. Use it alongside your normal checks, not instead of them.
+> **Alpha.** Use it alongside your normal checks, not instead of them.
 
 Stage a transaction on one machine, read what it does on a second device, and match the hash on the hardware wallet.
 
