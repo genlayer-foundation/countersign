@@ -1,0 +1,30 @@
+name: Stage the npm release
+
+# Trusted publishing: npm accepts this workflow by its identity (repository and file name), so no npm token is
+# stored anywhere. The workflow only stages the version. A person approves it on npmjs.com with two-factor
+# before it goes live. Runs when a GitHub release is published; the release tag must be v<package version>.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@11
+      - name: The release tag must match the package version
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: The build must reproduce the committed hash and address
+        run: git diff --exit-code -- web/page-hash.txt web/ipfs-address.txt
+      - run: npm stage publish --access public --tag latest
