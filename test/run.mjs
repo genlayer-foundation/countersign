@@ -228,5 +228,13 @@ if (dir) {
   const dist = new URL('../web/dist/index.html', import.meta.url), pub = new URL('../web/page-hash.txt', import.meta.url);
   if (existsSync(dist)) ok(createHash('sha256').update(readFileSync(dist)).digest('hex') === readFileSync(pub, 'utf8').trim(), 'web/page-hash.txt equals the hash of the built page');
 }
+{
+  console.log('Safe deployment: the factory call unpacks to the setup call');
+  const d = '0x' + JSON.parse(readFileSync(new URL('./safe-deploy.json', import.meta.url), 'utf8')).data.slice(2);
+  const node = await C.decodeCall(42424242, '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67', d);
+  const inner = node.children[0];
+  ok(node.name === 'createProxyWithNonce' && inner?.name === 'setup' && inner.source === 'built in', 'createProxyWithNonce carries a setup call, both read offline');
+  ok(inner.args.find((a) => a.name === '_threshold')?.value === '1' || inner.args.find((a) => a.name === '_threshold')?.value === 1n, 'the threshold is read from the setup call');
+}
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

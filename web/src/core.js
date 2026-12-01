@@ -174,6 +174,9 @@ const BUILTIN = [
   'function transferFrom(address from, address to, uint256 amount)',
   'function execTransaction(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, bytes signatures)',
   'function approveHash(bytes32 hashToApprove)',
+  // Safe deployment: the factory call, and the setup call it carries
+  'function createProxyWithNonce(address _singleton, bytes initializer, uint256 saltNonce)',
+  'function setup(address[] _owners, uint256 _threshold, address to, bytes data, address fallbackHandler, address paymentToken, uint256 payment, address paymentReceiver)',
   'function multiSend(bytes transactions)',
   'function addOwnerWithThreshold(address owner, uint256 _threshold)',
   'function removeOwner(address prevOwner, address owner, uint256 _threshold)',
@@ -258,6 +261,9 @@ export async function decodeCall(chainId, to, data, sources = {}, depth = 0) {
       baseGas: arg('baseGas'), gasPrice: arg('gasPrice'), gasToken: getAddress(arg('gasToken')), refundReceiver: getAddress(arg('refundReceiver')) };
     node.signatures = arg('signatures');
     node.children.push(await decodeCall(chainId, node.inner.to, node.inner.data, sources, depth + 1));
+  } else if (node.name === 'createProxyWithNonce' && node.source === 'built in') {
+    // The new Safe is set up by running this data on it, with the code at _singleton.
+    if (strip(arg('initializer')).length) node.children.push(await decodeCall(chainId, getAddress(arg('_singleton')), arg('initializer'), sources, depth + 1));
   } else if (node.selector === MULTISEND_SELECTOR && node.source === 'built in') {
     const calls = parseMultiSend(arg('transactions'));
     for (const c of calls) {
@@ -299,11 +305,11 @@ export function onlineSources(fetchFn, cache = new Map()) {
   const getJson = async (url) => { const r = await fetchFn(url); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
   return {
     // Verified ABI of the contract, and of its implementation when it is a proxy. Sourcify first, then Blockscout.
-    // "Not verified there" (HTTP 404) is an ordinary answer, not a failure.
+    // "Not verified there" (HTTP 404) and "chain not covered" (HTTP 400) are ordinary answers, not failures.
     async abiFor(chainId, address) {
       const key = `abi:${chainId}:${address.toLowerCase()}`;
       if (cache.has(key)) return cache.get(key);
-      const quiet = async (url) => { const r = await fetchFn(url); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
+      const quiet = async (url) => { const r = await fetchFn(url); if (r.status === 404 || r.status === 400) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
       const errors = []; let out = null;
       try {
         const base = 'https://sourcify.dev/server/v2/contract/';
