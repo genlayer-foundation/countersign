@@ -96,22 +96,23 @@ section>h2{font-size:1.45rem;letter-spacing:-.015em;font-weight:650;margin:0 0 1
 .parts{display:grid;grid-template-columns:repeat(3,1fr);gap:16px 28px;margin:1.1rem 0 0;max-width:52rem}
 .parts dt{font-weight:650}.parts dd{margin:.15rem 0 0;color:var(--mute);font-size:.93rem}
 .model .cases{list-style:none;margin:1.25rem 0 0;padding:0;max-width:52rem}
-.cases li{display:grid;grid-template-columns:16.5rem 1fr 9.5rem;gap:8px 22px;align-items:center;padding:.85rem 0;border-top:1px solid var(--line);margin:0}
+.cases li{display:grid;grid-template-columns:15rem 1fr 8rem;gap:8px 22px;align-items:center;padding:.85rem 0;border-top:1px solid var(--line);margin:0}
 .cases p{margin:0;max-width:none;font-size:.95rem}
 .trio{display:flex;gap:6px}
 .trio span{font-size:.82rem;font-weight:600;border-radius:7px;padding:.3rem .55rem;border:1px solid var(--line);white-space:nowrap}
 .trio .good{color:var(--ok);border-color:currentColor}
 .trio .bad{color:var(--bg);background:var(--bad);border-color:var(--bad)}
 .trio .plain{color:var(--mute)}
-.cases b{font-size:.86rem;font-weight:650;text-align:right}
-.cases .safe{color:var(--ok)}.cases .unsafe{color:var(--bad)}
+.cases li>b{font-size:.86rem;font-weight:650;text-align:right}
+.cases p b{font-weight:650}
+.cases li>.safe{color:var(--ok)}.cases li>.unsafe{color:var(--bad)}
 .ways{display:grid;grid-template-columns:1fr 1fr;gap:20px 40px;max-width:52rem;margin-top:.6rem}
 .ways h4{margin:0 0 .35rem;font-size:1rem;font-weight:650}
 .ways p{margin:.45rem 0 0;max-width:none}
 .model p.dim{color:var(--mute);font-size:.93rem;margin-top:.6rem}
 .model .wide>p.dim{margin-top:1.1rem;max-width:44rem}
 .ipfs{font-size:.84em;overflow-wrap:anywhere}
-@media (max-width:760px){.parts,.ways{grid-template-columns:1fr}.cases li{grid-template-columns:1fr;gap:8px}.cases b{text-align:left}}
+@media (max-width:760px){.parts,.ways{grid-template-columns:1fr}.cases li{grid-template-columns:1fr;gap:8px}.cases li>b{text-align:left}}
 .who{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:28px 48px}
 .who li{border-top:1px solid var(--line);padding-top:.9rem}
 .who h3{font-size:1.1rem;margin:0 0 .35rem;font-weight:650;letter-spacing:-.005em}
@@ -255,36 +256,26 @@ footer a{color:var(--mute)}
       <p>The wallet signs exactly the bytes whose hash it displays. The phone shows what those bytes do and what their hash is. If the two hashes match, what you read on the phone is what gets signed, whatever the computer did. To cheat, an attacker has to control the computer and the phone at once.</p>
     </div>
     <div class="wide">
-      <h3>It always takes two</h3>
-      <p>Three parts are in play. Any one of them can be compromised and nothing bad gets signed.</p>
-      <dl class="parts">
-        <div><dt>Phone</dt><dd>Your phone and the verifier page on it.</dd></div>
-        <div><dt>Computer</dt><dd>Your machine and the agent working on it.</dd></div>
-        <div><dt><span class="mono">csign</span></dt><dd>The command you installed from npm.</dd></div>
-      </dl>
+      <h3>From one break-in to two</h3>
+      <p>A compromised computer is the case that matters: an agent gone wrong, a bad package, malware. What happens next depends on whether anything else can read the transaction.</p>
       <ul class="cases">
         <li>
-          <div class="trio"><span class="good" aria-label="Phone honest">&#x2713; Phone</span><span class="bad" aria-label="Computer compromised">&#x2715; Computer</span><span class="good" aria-label="csign honest">&#x2713; csign</span></div>
-          <p>The agent, or malware, changes the transaction. The phone shows what was really staged, and you reject.</p>
-          <b class="safe">Nothing bad signed</b>
+          <div class="trio"><span class="bad" aria-label="Computer compromised">&#x2715; Computer</span><span class="plain">No second screen</span></div>
+          <p><b>Without Countersign.</b> The wallet cannot clear-sign the call, so you approve a hash you cannot read. One break-in is enough.</p>
+          <b class="unsafe">Signed</b>
         </li>
         <li>
-          <div class="trio"><span class="good" aria-label="Phone honest">&#x2713; Phone</span><span class="good" aria-label="Computer honest">&#x2713; Computer</span><span class="bad" aria-label="csign compromised">&#x2715; csign</span></div>
-          <p>A bad release of the command stages or sends something else. The phone reads the raw bytes itself and takes no description from <span class="mono">csign</span>.</p>
-          <b class="safe">Nothing bad signed</b>
+          <div class="trio"><span class="bad" aria-label="Computer compromised">&#x2715; Computer</span><span class="good" aria-label="Phone honest">&#x2713; Phone</span></div>
+          <p><b>With Countersign.</b> The phone shows what the hash really stands for. The wrong call or address is on its screen, and you reject.</p>
+          <b class="safe">Caught</b>
         </li>
         <li>
-          <div class="trio"><span class="bad" aria-label="Phone compromised">&#x2715; Phone</span><span class="good" aria-label="Computer honest">&#x2713; Computer</span><span class="good" aria-label="csign honest">&#x2713; csign</span></div>
-          <p>The phone can show you anything. The wallet still signs only the transaction that was honestly staged.</p>
-          <b class="safe">Nothing bad signed</b>
-        </li>
-        <li>
-          <div class="trio"><span class="bad" aria-label="Phone compromised">&#x2715; Phone</span><span class="bad" aria-label="Computer or csign compromised">&#x2715; Computer or csign</span></div>
-          <p>The phone lies to match a transaction that was tampered with. This is the one way through: the phone and one of the other two, at the same moment.</p>
+          <div class="trio"><span class="bad" aria-label="Computer compromised">&#x2715; Computer</span><span class="bad" aria-label="Phone compromised">&#x2715; Phone</span></div>
+          <p><b>With Countersign.</b> The phone lies to match the tampered transaction. This is the one way through, and it takes both at the same moment.</p>
           <b class="unsafe">Not protected</b>
         </li>
       </ul>
-      <p class="dim">The hardware wallet is the one part assumed sound. If its key is gone, no tool helps.</p>
+      <p class="dim">The computer here means everything on it: the agent, <span class="mono">csign</span> and the packages it came with. The hardware wallet is the one part assumed sound.</p>
     </div>
     <div class="wide">
       <h3>Two ways to open the verifier</h3>
