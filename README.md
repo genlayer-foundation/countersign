@@ -15,6 +15,8 @@ A hardware wallet that cannot decode a call shows only a hash. A hash proves not
 
 It handles plain transactions, Safe owner signatures, and Safe executions (an execution is a plain transaction to the Safe; the verifier unpacks the Safe transaction inside it, recovers who signed, and shows both hashes).
 
+The QR format is small and open: any program can show it and any program can read it. It is written down in [PROTOCOL.md](PROTOCOL.md), so a wallet manager or a Safe front end can emit it and use the same verifier, and other verifiers can be written.
+
 ## Security model
 
 **The threat.** The computer that prepares the transaction is wrong or compromised: an agent that built the wrong call, a swapped address, malware that changes the transaction before it reaches the wallet.
