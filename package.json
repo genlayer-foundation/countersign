@@ -1,6 +1,6 @@
 {
   "name": "csign",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "type": "module",
   "description": "Stage a transaction on one machine, verify it independently on a second device, match the hash on the hardware wallet.",
   "license": "MIT",
