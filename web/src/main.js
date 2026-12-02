@@ -270,6 +270,25 @@ if (ON_IPFS) {
   const m = document.querySelector('link[rel="manifest"]'); if (m) m.href = 'manifest-pinned.webmanifest';
 }
 
+// ---------- adding the page to the home screen ----------
+// Shown only in a browser tab, never in the home-screen copy. Android's browsers let a page offer the install
+// itself; on an iPhone only the person can do it, from the Share menu, so there the page explains the steps.
+{
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  if (!standalone && !store.get('cs.installhint', false)) {
+    const ua = navigator.userAgent; const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    const show = (text) => { $('installhow').textContent = text; $('install').hidden = false; };
+    $('installno').addEventListener('click', () => { store.set('cs.installhint', true); $('install').hidden = true; });
+    if (ios) show('Tap the Share button in the browser, then "Add to Home Screen". From then on open the page from that icon only: it keeps its own copy and your address list.');
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault(); show('Add it to the home screen and from then on open it from that icon only: it keeps its own copy and your address list.');
+      const go = $('installgo'); go.hidden = false;
+      go.onclick = async () => { e.prompt(); const r = await e.userChoice.catch(() => null); if (r && r.outcome === 'accepted') $('install').hidden = true; };
+    });
+    window.addEventListener('appinstalled', () => { $('install').hidden = true; });
+  }
+}
+
 // ---------- the address list: copy it out of one copy of the page and into another ----------
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
 function listSummary() { const n = Object.keys(seen()).length; $('listcount').textContent = n === 1 ? 'This phone has checked 1 address.' : `This phone has checked ${n} addresses.`; }
