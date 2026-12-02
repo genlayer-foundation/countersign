@@ -32,7 +32,7 @@ It shows the animated QR and sends the transaction to the Ledger at the same mom
 
 Verifier page: the address in the README's Setup section. The person opens it on their phone; you never open it for them.
 
-Never run `csign sign` or `csign publish` yourself, and never unlock or act on the device.
+Never run `csign sign`, `csign send` or `csign publish` yourself, and never unlock or act on the device.
 
 ## Signers
 

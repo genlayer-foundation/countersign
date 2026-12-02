@@ -91,7 +91,7 @@ function stageTx(c, chainKey, from, to, valueWei, data, path, extra = {}) {
   const rec = { id: hash.slice(2, 14), hash, bundle, local: { chain: chainKey, path, wallet: extra.wallet, rawUnsigned: raw, stagedAt: new Date().toISOString(), estimate: est, ...(to === null ? { creates: cast('compute-address', '--nonce', nonce, from).split(/\s+/).pop() } : {}), ...extra.local } };
   save(rec); return rec;
 }
-function cmdStage(o) {
+function cmdStage(o, next = true) {
   const kind = o._[0];
   if (kind === 'tx') {
     const c = chainOf(o.chain); const from = checksummed(o.from, '--from');
@@ -108,7 +108,7 @@ function cmdStage(o) {
     } else if (o.sig) data = cast('calldata', o.sig, ...o._.slice(1));
     if (!/^0x([0-9a-fA-F]{2})*$/.test(data)) stop('--data is not hex');
     const rec = stageTx(c, o.chain, from, to, wei(o.value || '0'), lc(data), o.path, { wallet: pickWallet(o), maxFee: o['max-fee'], tip: o.tip, gasLimit: o['gas-limit'], local: { call: o.sig ? `${o.create ? 'new contract, ' : ''}${o.sig} ${o._.slice(1).join(' ')}` : o.create ? 'new contract' : null } });
-    return report(rec);
+    return report(rec, next);
   }
   if (kind === 'safe-exec') {
     const c = chainOf(o.chain); if (!c.safe) stop('no Safe service configured for that chain');
@@ -148,7 +148,7 @@ function cmdStage(o) {
   }
   stop('stage what? tx | safe-exec | safe-sign');
 }
-function report(rec) {
+function report(rec, next = true) {
   const b = rec.bundle;
   console.log(`staged ${rec.id}   (${b.kind} on ${rec.local.chain}, nothing signed)`);
   if (b.kind === 'tx') {
@@ -162,7 +162,8 @@ function report(rec) {
     console.log(`   Safe ${b.safe}   signer ${b.signer}   Safe nonce ${b.safeTx.nonce}`);
     console.log(`   Safe transaction hash (computed by the Safe on chain): ${rec.hash}`);
   }
-  console.log(`next:  csign sign ${rec.id}     (shows the QR for the phone and asks the signer)`);
+  if (next) console.log(`next:  csign sign ${rec.id}     (shows the QR for the phone and asks the signer)`);
+  return rec;
 }
 
 // ---------- show ----------
@@ -311,6 +312,16 @@ async function cmdSign(o) {
   }
 }
 
+// ---------- send: stage and sign in one command, for a person working without an agent ----------
+// The check is the same as in the two-step flow: the phone reads the raw fields and the person approves on the
+// device. It needs a person at a terminal, so a script or an agent that reaches for it is told to stage instead.
+async function cmdSend(o) {
+  if (!process.stdout.isTTY || !process.stdin.isTTY) stop('`send` shows the QR and asks the signer, so it needs a person at a terminal. From a script or an agent, use `csign stage tx`; the person then runs `csign sign <id>`.');
+  if (o['no-show']) stop('`send` always shows the QR. To sign without it, stage and use `csign sign <id> --no-show`.');
+  const rec = cmdStage({ ...o, _: ['tx', ...o._] }, false);
+  await cmdSign({ ...o, _: [rec.id] });
+}
+
 // ---------- publish ----------
 function cmdPublish(o) {
   const rec = load(o._[0]); const b = rec.bundle; const c = chainOf(rec.local.chain); const rpc = c.rpc[0];
@@ -344,6 +355,7 @@ const HELP = `csign stage tx --chain <eth|base|bnb|xlayer|genlayer> --from <addr
 csign stage tx --chain <c> --from <addr> --create (--code-file <artifact.json|hex file> | --data 0x..) [--sig 'constructor(type,..)' -- args..]   deploy a contract
 csign stage safe-exec --chain <c> --from <addr> [--path ..] <safeTxHash>     execute a fully signed Safe transaction
 csign stage safe-sign --signer <owner> [--path ..] <request-payload.json>    sign a Safe transaction as an owner
+csign send --chain <c> --from <addr> --to <addr> [..as stage tx..]            stage and sign in one command, for a person at a terminal (not for agents)
 csign show <id> [--frames] [--chunk 360] [--ms 220]                          only the QR (or the frames as text), nothing signed
 csign sign <id> [--no-publish] [--no-show]                                   one flow: QR on screen while the Ledger waits; signs, checks the result, publishes
 csign publish <id>
@@ -360,7 +372,7 @@ const [cmd, ...rest] = process.argv.slice(2);
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('csign')) {
   const o = parse(rest);
   try {
-    if (cmd === 'stage') cmdStage(o); else if (cmd === 'show') await cmdShow(o); else if (cmd === 'sign') await cmdSign(o);
+    if (cmd === 'stage') cmdStage(o); else if (cmd === 'show') await cmdShow(o); else if (cmd === 'sign') await cmdSign(o); else if (cmd === 'send') await cmdSend(o);
     else if (cmd === 'publish') cmdPublish(o); else if (cmd === 'list') cmdList(); else if (cmd === 'ledger') await cmdLedger(o); else console.log(HELP);
   } catch (e) { stop(e.message); }
 }

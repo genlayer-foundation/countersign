@@ -252,5 +252,13 @@ if (dir) {
   ok(node.name === 'createProxyWithNonce' && inner?.name === 'setup' && inner.source === 'built in', 'createProxyWithNonce carries a setup call, both read offline');
   ok(inner.args.find((a) => a.name === '_threshold')?.value === '1' || inner.args.find((a) => a.name === '_threshold')?.value === 1n, 'the threshold is read from the setup call');
 }
+// `csign send` stages and signs in one command. It is for a person at a terminal: run from a script, it must
+// refuse before it stages or asks a node for anything.
+{
+  console.log('\ncsign send');
+  const { spawnSync } = await import('node:child_process');
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../cli/csign.mjs', import.meta.url)), 'send', '--chain', 'base', '--from', '0x0000000000000000000000000000000000000001', '--to', '0x0000000000000000000000000000000000000002'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+  ok(r.status === 1 && /needs a person at a terminal/.test(r.stderr) && !/staged/.test(r.stdout), 'send refuses to run without a terminal, before staging anything');
+}
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

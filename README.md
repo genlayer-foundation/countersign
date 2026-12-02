@@ -53,6 +53,7 @@ csign stage tx --chain base --from 0x… --path "m/44'/60'/1'/0/0" --create --co
 csign stage safe-exec --chain eth --from 0x… --path "…" <safeTxHash>
 csign stage safe-sign --signer 0x… --path "…" request-payload.json
 csign sign <id>      # QR and Ledger together, then publish. `csign show <id>` shows only the QR.
+csign send --chain base --from 0x… --to 0x… --path "…" --sig 'transfer(address,uint256)' -- 0x… 1000000000000000000   # stage and sign in one, when you type the command yourself
 ```
 
 The phone needs the page over HTTPS for the camera to work. Without a camera, `csign show <id> --frames` prints the frames as text for the page's paste box.

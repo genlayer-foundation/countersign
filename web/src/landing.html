@@ -224,7 +224,7 @@ footer a{color:var(--mute)}
   <h2>How it works</h2>
   <ol class="steps">
     <li><h3>Stage</h3><code class="line">csign stage tx …</code><p>Run by the agent. Fixes every field: nonce, gas limit, fees. Simulates the transaction, signs nothing, prints an id.</p></li>
-    <li><h3>Sign</h3><code class="line">csign sign &lt;id&gt;</code><p>Run by you. The raw transaction appears as an animated QR code while the wallet waits with exactly the staged bytes.</p></li>
+    <li><h3>Sign</h3><code class="line">csign sign &lt;id&gt;</code><p>Run by you. The raw transaction appears as an animated QR code while the wallet waits with exactly the staged bytes. Without an agent, <code>csign send …</code> does both steps in one.</p></li>
     <li><h3>Read</h3><code class="line">on the phone</code><p>The verifier recomputes the hash with its own code and decodes the call and any batch inside it. A bundle carrying a label or description is refused.</p></li>
     <li><h3>Approve</h3><code class="line">on the device</code><p>When the hashes match. The signed result is kept only if it equals the staged transaction field by field, then published.</p></li>
   </ol>
