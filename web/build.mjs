@@ -30,12 +30,20 @@ writeFileSync(join(verify, 'index.html'), html);
 // The service worker carries the page hash: it refuses to save a page that does not match, and a changed page means a changed worker.
 writeFileSync(join(verify, 'sw.js'), readFileSync(join(here, 'src/sw.js'), 'utf8').replace('__HASH__', hash).replace('__VERSION__', version));
 for (const f of ['manifest.webmanifest', 'icon-180.png', 'icon-512.png']) copyFileSync(join(here, 'src', f), join(verify, f));
+// A second manifest with the version in the name. The page switches to it when opened from IPFS, where copies of
+// different versions sit side by side on the home screen.
+const manifest = JSON.parse(readFileSync(join(here, 'src/manifest.webmanifest'), 'utf8'));
+writeFileSync(join(verify, 'manifest-pinned.webmanifest'), JSON.stringify({ ...manifest, name: `Countersign ${version}`, short_name: `Countersign ${version}` }, null, 2) + '\n');
 // Published next to the source so anyone can compare it with the hash the page shows.
 writeFileSync(join(here, 'page-hash.txt'), hash + '\n');
 
 // The verifier folder's IPFS address: a hash of its contents, published next to the page hash. web/pin.mjs uploads it.
 const ipfs = packFolder(verify);
 writeFileSync(join(here, 'ipfs-address.txt'), ipfs.cid + '\n');
+// What an IPFS copy of the page reads to learn that a newer verifier exists. The date is kept while the version stays the same.
+let released = new Date().toISOString().slice(0, 10);
+try { const old = JSON.parse(readFileSync(join(here, 'verifier.json'), 'utf8')); if (old.version === Number(version)) released = old.released; } catch { /* first build */ }
+writeFileSync(join(here, 'verifier.json'), JSON.stringify({ version: Number(version), released, pageHash: hash, ipfs: ipfs.cid }, null, 2) + '\n');
 
 // The landing page. The QR code for the verifier's address is drawn here, so the page needs no script.
 const qr = QRCode.create(VERIFIER_URL, { errorCorrectionLevel: 'M' }).modules;

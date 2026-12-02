@@ -259,6 +259,59 @@ $('online').checked = store.get('cs.online', true);
 $('online').addEventListener('change', () => store.set('cs.online', online()));
 window.__countersign = { C, render }; // for the test harness
 
+// ---------- opened from IPFS: the copy never changes, so its version goes into the name ----------
+// An IPFS address is a hash of the page. A newer verifier lives at a different address and is installed next to
+// this one, so the name under the icon carries the version to tell the copies apart.
+const VERSION = $('copy').dataset.version;
+const ON_IPFS = /\.ip[fn]s\./.test(location.hostname);
+if (ON_IPFS) {
+  const name = 'Countersign ' + VERSION; document.title = name;
+  const t = document.querySelector('meta[name="apple-mobile-web-app-title"]'); if (t) t.content = name;
+  const m = document.querySelector('link[rel="manifest"]'); if (m) m.href = 'manifest-pinned.webmanifest';
+}
+
+// ---------- the address list: copy it out of one copy of the page and into another ----------
+const ADDR = /^0x[0-9a-fA-F]{40}$/;
+function listSummary() { const n = Object.keys(seen()).length; $('listcount').textContent = n === 1 ? 'This phone has checked 1 address.' : `This phone has checked ${n} addresses.`; }
+$('listcopy').addEventListener('click', async () => {
+  const text = JSON.stringify({ countersignAddresses: 1, list: seen() });
+  try { await navigator.clipboard.writeText(text); $('listnote').textContent = 'Copied. Paste it into the other copy of this page.'; }
+  catch { $('listbox').value = text; $('listbox').select(); $('listnote').textContent = 'Copy the text in the box.'; }
+});
+$('listload').addEventListener('click', () => {
+  let got; try { got = JSON.parse($('listbox').value.trim()); } catch { $('listnote').textContent = 'That is not an address list.'; return; }
+  if (!got || got.countersignAddresses !== 1 || !got.list || typeof got.list !== 'object') { $('listnote').textContent = 'That is not an address list.'; return; }
+  const all = seen(); let added = 0;
+  for (const [a, v] of Object.entries(got.list)) {
+    if (!ADDR.test(a) || !v || typeof v !== 'object') continue;
+    const label = typeof v.label === 'string' ? v.label.slice(0, 60) : ''; const count = Number.isSafeInteger(v.count) && v.count >= 0 ? Math.min(v.count, 1e6) : 0;
+    const first = typeof v.first === 'string' && v.first.length <= 30 ? v.first : new Date().toISOString();
+    if (!all[a]) added++;
+    all[a] = { label: all[a]?.label || label, count: Math.max(all[a]?.count || 0, count), first: all[a]?.first || first };
+  }
+  store.set('cs.seen', all); $('listbox').value = ''; listSummary();
+  $('listnote').textContent = added === 1 ? '1 address brought in.' : `${added} addresses brought in.`;
+});
+listSummary();
+
+// ---------- a newer verifier: say so, and send the person to GitHub to check it ----------
+// Only from IPFS, where nothing updates by itself, and only when lookups from this phone are switched on. The
+// notice links to the repository and never to the new address, so a false notice cannot lead straight to a false page.
+const UPDATE_URL = 'https://raw.githubusercontent.com/genlayer-foundation/countersign/main/web/verifier.json';
+const UPDATE_HELP = 'https://github.com/genlayer-foundation/countersign#updating-the-verifier';
+async function checkNewer() {
+  if (!ON_IPFS || !online() || !$('notice').hidden) return;
+  try {
+    const r = await fetch(UPDATE_URL, { cache: 'no-store', signal: AbortSignal.timeout(8000) }); if (!r.ok) return;
+    const j = await r.json(); const mine = Number(VERSION);
+    if (!Number.isSafeInteger(j.version) || !(j.version > mine)) return;
+    const days = /^\d{4}-\d{2}-\d{2}$/.test(j.released) ? Math.max(0, Math.floor((Date.now() - Date.parse(j.released)) / 864e5)) : null;
+    const when = days === null ? '' : days === 0 ? ' today' : days === 1 ? ' 1 day ago' : ` ${days} days ago`;
+    notice('warn', `Verifier ${j.version} came out${when}`, [`This is verifier ${mine}. A copy opened from IPFS never changes, so moving to a newer one is your choice. Check the new address on GitHub first, then add it to the home screen and copy your address list across.`], []);
+    const a = el('a', 'ext', 'How to check and update, on GitHub'); a.href = UPDATE_HELP; a.target = '_blank'; a.rel = 'noopener noreferrer'; const pp = el('p', ''); pp.append(a); $('notice').append(pp);
+  } catch { /* offline or blocked: nothing to say */ }
+}
+
 // ---------- this copy: saved on the phone, checked against the last one used, updated only when accepted ----------
 // A page cannot fully vouch for itself. What this does: the copy already on the phone is the one that reports a
 // change, so a changed server cannot replace it without the person seeing a notice first.
@@ -283,7 +336,7 @@ async function pinCopy() {
   const sw = navigator.serviceWorker; let controlled = !!(sw && sw.controller); let accepted = false; let hash = null;
   // Opened from an IPFS address, the page keeps no copy of its own: the address is a hash of the page, and the
   // gateway's own worker holds the slot ours would use.
-  const onIpfs = /\.ip[fn]s\./.test(location.hostname);
+  const onIpfs = ON_IPFS;
   try { hash = controlled && !onIpfs ? (await askWorker(sw.controller))?.hash : await sha256hex(await (await fetch('./', { cache: 'no-store' })).arrayBuffer()); } catch { /* offline first visit */ }
   const prev = store.get('cs.copy', null); const remember = () => store.set('cs.copy', { hash, since: new Date().toISOString() });
   if (hash && !prev) remember();
@@ -319,4 +372,4 @@ async function pinCopy() {
     reg.update().catch(() => {});
   } catch (e) { copyFooter(hash, 'No copy was saved (' + e.message + ').'); }
 }
-pinCopy();
+pinCopy().then(checkNewer);

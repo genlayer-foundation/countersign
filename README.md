@@ -78,6 +78,17 @@ Each build also works out the IPFS address of the verifier folder (`web/ipfs-add
 
 What changes there: the page keeps no saved copy of its own (the footer says it was opened from IPFS), a new verifier version is a new address you move to yourself, and the list of addresses the phone has checked starts empty at each new address. What you rely on instead of this site is the gateway that serves the checking script.
 
+### Updating the verifier
+
+The copy on this site updates in place: it shows both hashes and waits for you to accept.
+
+A copy opened from IPFS never changes. When a newer verifier exists it says so (it reads `web/verifier.json` from this repository, only while lookups from the phone are switched on) and sends you here. To move to it:
+
+1. Read the new version, page hash and IPFS address in [`web/verifier.json`](web/verifier.json). They are written by the build; `npm run build` on a checkout reproduces them.
+2. On the phone open `https://<ipfs address>.ipfs.dweb.link/` and add it to the home screen. Its name carries the version, for example "Countersign 4", so old and new can sit side by side.
+3. In the old copy open "Address list" and copy it; in the new copy paste it and bring it in.
+4. Delete the old icon.
+
 ## Signers
 
 Signing other than on a Ledger goes through Foundry's `cast`, so any wallet it drives works: `--ledger` (default) or `--trezor` with `--path`, `--account`/`--keystore`, `--aws`, `--gcp`, `--turnkey`, `--interactive`. Raw keys and seed phrases on the command line are refused.

@@ -27,8 +27,10 @@
   "files": [
     "cli",
     "AGENTS.md",
+    "PROTOCOL.md",
     "web/page-hash.txt",
-    "web/ipfs-address.txt"
+    "web/ipfs-address.txt",
+    "web/verifier.json"
   ],
   "scripts": {
     "build": "node web/build.mjs",

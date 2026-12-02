@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; manifest-src 'self'; media-src 'self' blob: mediastream:; connect-src 'self' https://sourcify.dev https://tokens.coingecko.com https://eth.blockscout.com https://base.blockscout.com https://optimism.blockscout.com https://arbitrum.blockscout.com https://api.openchain.xyz https://ethereum-rpc.publicnode.com https://eth.drpc.org https://mainnet.base.org https://base-rpc.publicnode.com https://bsc-dataseed.binance.org https://bsc-rpc.publicnode.com https://rpc.xlayer.tech https://rpc.chain.genlayer.com https://arb1.arbitrum.io https://mainnet.optimism.io">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; worker-src 'self'; manifest-src 'self'; media-src 'self' blob: mediastream:; connect-src 'self' https://raw.githubusercontent.com https://sourcify.dev https://tokens.coingecko.com https://eth.blockscout.com https://base.blockscout.com https://optimism.blockscout.com https://arbitrum.blockscout.com https://api.openchain.xyz https://ethereum-rpc.publicnode.com https://eth.drpc.org https://mainnet.base.org https://base-rpc.publicnode.com https://bsc-dataseed.binance.org https://bsc-rpc.publicnode.com https://rpc.xlayer.tech https://rpc.chain.genlayer.com https://arb1.arbitrum.io https://mainnet.optimism.io">
 <title>Countersign</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -87,6 +87,14 @@ section{margin:1.5rem 0}
   <button id="read" class="quiet" type="button">Read what I pasted</button>
 </details>
 <label class="switch"><input id="online" type="checkbox"> <span>Look up function names and the Safe's nonce from this phone. Off: built-in names only, nothing leaves the phone.</span></label>
+<details>
+  <summary>Address list</summary>
+  <p id="listcount" class="plain"></p>
+  <button id="listcopy" class="quiet" type="button">Copy my address list</button>
+  <textarea id="listbox" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="An address list copied from another copy of this page"></textarea>
+  <button id="listload" class="quiet" type="button">Bring in the list I pasted</button>
+  <p id="listnote" class="plain" role="status">Only bring in a list you copied from your own verifier: every address in it will show as checked.</p>
+</details>
 <div id="status" role="status"></div>
 <progress id="meter" value="0" max="1" hidden></progress>
 <div id="result" hidden></div>
