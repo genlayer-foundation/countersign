@@ -29,7 +29,7 @@ p{margin:.5rem 0}
 .notice{border:1px solid var(--warn);border-radius:10px;padding:12px 14px;margin:0 0 1rem;background:var(--panel)}
 .hint{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:0 0 1rem;background:var(--panel)}.hint h2{margin:0 0 .3rem}.hint p{margin:.3rem 0 .7rem;color:var(--mute);font-size:.92rem}
 .notice.bad{border-color:var(--bad)}.notice h2{margin:0 0 .3rem;font-size:1rem}.notice p{margin:.3rem 0;color:var(--mute);font-size:.92rem}.notice .lbl{font-size:.82rem;color:var(--mute);margin-top:.5rem}.notice button{margin-top:.7rem}
-footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--mute);font-size:.86rem}[hidden]{display:none!important}footer .pinhint{margin-top:.75rem}footer .hex{font-size:.86rem;margin:.25rem 0;color:var(--ink)}
+footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--mute);font-size:.86rem}[hidden]{display:none!important}#notice:not([hidden])~#install{display:none}.notice.ok{border-color:var(--line)}.keep{margin:1.25rem 0 0;color:var(--mute);font-size:.9rem}.keepdo{display:flex;gap:1rem;align-items:center;margin-top:.5rem}.keep .quiet{padding:.45rem .8rem;font-size:.9rem}.link{background:none;border:0;padding:.45rem 0;color:var(--mute);text-decoration:underline}footer .pinhint{margin-top:.75rem}footer .pinhint a{color:var(--ink)}footer .hex{font-size:.86rem;margin:.25rem 0;color:var(--ink)}
 a.ext{color:var(--ok);text-underline-offset:2px}
 .hex .ox{color:var(--mute)}.hex .hb{color:var(--ok)}
 button{font:inherit;color:inherit}
@@ -72,17 +72,12 @@ section{margin:1.5rem 0}
 </head>
 <body>
 <main>
-<div id="notice" hidden></div>
 <header>
   <h1>Countersign</h1>
   <p>Read what a transaction does on this phone, then match its hash on your hardware wallet.</p>
   <p class="alpha">Alpha. Use alongside your normal checks.</p>
 </header>
-<div id="install" class="hint" hidden>
-  <h2>Keep this page on your phone</h2>
-  <p id="installhow"></p>
-  <div class="row"><button id="installgo" class="primary" type="button" hidden>Add to home screen</button><button id="installno" class="quiet" type="button">Not now</button></div>
-</div>
+<div id="notice" hidden></div>
 <div class="row">
   <button id="scan" class="primary" type="button">Scan the code</button>
 </div>
@@ -101,6 +96,10 @@ section{margin:1.5rem 0}
   <button id="listload" class="quiet" type="button">Bring in the list I pasted</button>
   <p id="listnote" class="plain" role="status">Only bring in a list you copied from your own verifier: every address in it will show as checked.</p>
 </details>
+<div id="install" class="keep" hidden>
+  <span id="installhow"></span>
+  <span class="keepdo"><button id="installgo" class="quiet" type="button" hidden>Add to home screen</button><button id="installno" class="link" type="button">Hide this</button></span>
+</div>
 <div id="status" role="status"></div>
 <progress id="meter" value="0" max="1" hidden></progress>
 <div id="result" hidden></div>

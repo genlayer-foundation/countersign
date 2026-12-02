@@ -279,9 +279,9 @@ if (ON_IPFS) {
     const ua = navigator.userAgent; const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
     const show = (text) => { $('installhow').textContent = text; $('install').hidden = false; };
     $('installno').addEventListener('click', () => { store.set('cs.installhint', true); $('install').hidden = true; });
-    if (ios) show('Tap the Share button in the browser, then "Add to Home Screen". From then on open the page from that icon only: it keeps its own copy and your address list.');
+    if (ios) show('To keep this page on your phone: tap Share, then "Add to Home Screen". Open it from that icon from then on: it keeps its own copy and your address list.');
     window.addEventListener('beforeinstallprompt', (e) => {
-      e.preventDefault(); show('Add it to the home screen and from then on open it from that icon only: it keeps its own copy and your address list.');
+      e.preventDefault(); show('Keep this page on your phone and open it from that icon from then on: it keeps its own copy and your address list.');
       const go = $('installgo'); go.hidden = false;
       go.onclick = async () => { e.prompt(); const r = await e.userChoice.catch(() => null); if (r && r.outcome === 'accepted') $('install').hidden = true; };
     });
@@ -318,11 +318,12 @@ listSummary();
 // notice links to the repository and never to the new address, so a false notice cannot lead straight to a false page.
 const UPDATE_URL = 'https://raw.githubusercontent.com/genlayer-foundation/countersign/main/web/verifier.json';
 const UPDATE_HELP = 'https://github.com/genlayer-foundation/countersign#updating-the-verifier';
+// What the repository says the current verifier is: its version, date and page hash. Asked only when lookups are on.
+const published = async () => { if (!online()) return null; try { const r = await fetch(UPDATE_URL, { cache: 'no-store', signal: AbortSignal.timeout(8000) }); return r.ok ? await r.json() : null; } catch { return null; } };
 async function checkNewer() {
-  if (!ON_IPFS || !online() || !$('notice').hidden) return;
+  if (!ON_IPFS || !$('notice').hidden) return;
   try {
-    const r = await fetch(UPDATE_URL, { cache: 'no-store', signal: AbortSignal.timeout(8000) }); if (!r.ok) return;
-    const j = await r.json(); const mine = Number(VERSION);
+    const j = await published(); if (!j || !$('notice').hidden) return; const mine = Number(VERSION);
     if (!Number.isSafeInteger(j.version) || !(j.version > mine)) return;
     const days = /^\d{4}-\d{2}-\d{2}$/.test(j.released) ? Math.max(0, Math.floor((Date.now() - Date.parse(j.released)) / 864e5)) : null;
     const when = days === null ? '' : days === 0 ? ' today' : days === 1 ? ' 1 day ago' : ` ${days} days ago`;
@@ -344,7 +345,7 @@ function notice(kind, title, lines, hashes, action) {
   for (const l of lines) n.append(el('p', '', l));
   for (const [label, h] of hashes || []) { n.append(el('div', 'lbl', label)); n.append(hexEl('0x' + h)); }
   if (hashes && hashes.length) { const p = el('p', ''); p.append(hashLink()); n.append(p); }
-  if (action) { const b = el('button', 'primary', action.label); b.type = 'button'; b.addEventListener('click', action.run); n.append(b); }
+  if (action) { const b = el('button', 'quiet', action.label); b.type = 'button'; b.addEventListener('click', action.run); n.append(b); }
   n.scrollIntoView({ block: 'start' });
 }
 function copyFooter(hash, state) {
@@ -362,15 +363,21 @@ async function pinCopy() {
   try { hash = controlled && !onIpfs ? (await askWorker(sw.controller))?.hash : await sha256hex(await (await fetch('./', { cache: 'no-store' })).arrayBuffer()); } catch { /* offline first visit */ }
   const prev = store.get('cs.copy', null); const remember = () => store.set('cs.copy', { hash, since: new Date().toISOString() });
   if (hash && !prev) remember();
-  else if (hash && prev.hash !== hash) notice('warn', 'This page is not the copy this phone used last time', ['Compare the new hash with the published one before relying on it.'],
-    [['Last time', prev.hash], ['Now', hash]], { label: 'I compared it. Remember this copy.', run: () => { remember(); $('notice').hidden = true; } });
+  // The page changed since last time. It compares itself with the hash in the repository first: a match is an
+  // ordinary update and gets one calm line; anything else gets the warning with both hashes.
+  else if (hash && prev.hash !== hash) published().then((pub) => {
+    if (pub && pub.pageHash === hash) { remember(); notice('ok', `Updated to verifier ${VERSION}`, ['This page matches the hash published on GitHub.'], []); return; }
+    notice('warn', 'This page is not the copy this phone used last time', ['Compare the new hash with the published one before relying on it.'],
+      [['Last time', prev.hash], ['Now', hash]], { label: 'I compared it. Remember this copy.', run: () => { remember(); $('notice').hidden = true; } });
+  });
   if (onIpfs) { copyFooter(hash, 'Opened from IPFS. This address is a hash of the page, so it can only ever show this page.'); return; }
   if (!sw) { copyFooter(hash, 'This browser cannot save a copy, so the page is fetched from the server every time.'); return; }
   copyFooter(hash, controlled ? 'Running from the copy saved on this phone.' : 'Saving a copy on this phone…');
   const offer = async (w) => {
-    const next = await askWorker(w);
-    notice('warn', 'A different version of this page is on the server', ['This phone keeps using its saved copy until you accept the new one. Compare the new hash with the published one first.'],
-      [['Saved on this phone', hash || 'unknown'], ['On the server', next?.hash || 'unknown']], { label: 'Use the new version', run: () => { accepted = true; store.set('cs.copy', { hash: next?.hash, since: new Date().toISOString() }); w.postMessage('accept'); } });
+    const next = await askWorker(w); const pub = await published(); const known = !!(pub && next?.hash && pub.pageHash === next.hash);
+    notice('warn', known ? `Verifier ${pub.version} is on the server` : 'A different version of this page is on the server',
+      [known ? 'It matches the hash published on GitHub. This phone keeps using its saved copy until you accept the new one.' : 'This phone keeps using its saved copy until you accept the new one. Compare the new hash with the published one first.'],
+      known ? [] : [['Saved on this phone', hash || 'unknown'], ['On the server', next?.hash || 'unknown']], { label: 'Use the new version', run: () => { accepted = true; store.set('cs.copy', { hash: next?.hash, since: new Date().toISOString() }); w.postMessage('accept'); } });
   };
   // A change of controller is alarming only when a second worker turned up while this page was already running
   // from a saved copy. The first worker taking control is normal, and some browsers (Safari) report it twice.
