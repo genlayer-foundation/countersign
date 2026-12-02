@@ -350,6 +350,9 @@ function notice(kind, title, lines, hashes, action) {
 function copyFooter(hash, state) {
   const f = $('copy'); f.replaceChildren(el('div', '', `Countersign verifier ${f.dataset.version}. ${state}`));
   if (hash) { f.append(el('div', '', 'Hash of this page. It should equal the published one:')); f.append(hexEl('0x' + hash)); f.append(hashLink()); }
+  // A website can swap this page; an IPFS address cannot. The page cannot hold its own IPFS address (the address
+  // is a hash of the page), so the link goes to the landing page, which carries it.
+  if (!ON_IPFS) { const d = el('div', 'pinhint', 'This copy comes from a website, which can replace it. The IPFS copy cannot be replaced. '); const a = el('a', '', 'Get the IPFS copy'); a.href = 'https://countersign.genlayer.foundation/#ipfs'; a.target = '_blank'; a.rel = 'noopener noreferrer'; d.append(a); f.append(d); }
 }
 async function pinCopy() {
   const sw = navigator.serviceWorker; let controlled = !!(sw && sw.controller); let accepted = false; let hash = null;
