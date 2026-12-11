@@ -4,7 +4,9 @@
 // 2. Safe executions already on chain: the Safe transaction hash computed from the calldata and the Safe's
 //    nonce must equal the hash the Safe emitted, and the recovered signers must be the owners that signed.
 // 3. Optional local Safe request payloads (COUNTERSIGN_LOCAL_VECTORS=dir with *-payload.json files).
-// Needs `cast` (Foundry) for RPC reads only.
+// Needs `cast` (Foundry) for RPC reads only. The reads go to public nodes, which now and then give a wrong answer
+// (a lagging one says "tx not found") or none. Every read tries each of the chain's nodes, twice, before it gives up,
+// and a read that no node answered is reported as such at the end, so it is not mistaken for a fault in the code.
 import { execFileSync } from 'node:child_process';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
@@ -16,8 +18,24 @@ import * as C from '../web/src/core.js';
 
 let pass = 0, fail = 0;
 const ok = (cond, msg) => { if (cond) { pass++; console.log('  ok   ' + msg); } else { fail++; console.log('  FAIL ' + msg); } };
-const cast = (...a) => execFileSync('cast', a, { encoding: 'utf8' }).trim();
-const RPC = { 1: 'https://ethereum-rpc.publicnode.com', 8453: 'https://mainnet.base.org' };
+const cast = (...a) => execFileSync('cast', a, { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const NODES = Object.fromEntries(Object.entries(C.CHAINS).map(([id, c]) => [id, c.rpc]));
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+let unread = 0;
+// A read from a chain: `cast` with the chain's nodes tried in turn. The same nodes are asked a second time after a
+// short wait before the read counts as unanswered.
+function read(chainId, ...a) {
+  const said = [];
+  for (let round = 0; round < 2; round++) {
+    if (round) pause(2000);
+    for (const url of NODES[chainId]) {
+      try { return cast(...a, '--rpc-url', url); } catch (e) { said.push(`${new URL(url).host}: ${String(e.stderr || e.message).trim().split('\n').pop()}`); }
+    }
+  }
+  unread++; throw new Error(`no node answered (${[...new Set(said)].join('; ')})`);
+}
+// The same patience for a read made by the verifier's own code, which gives nothing when its nodes fail.
+async function patient(fn) { let v; for (let i = 0; i < 3; i++) { if (i) await new Promise((r) => setTimeout(r, 2000)); try { v = await fn(); } catch { v = null; } if (v) return v; } return v; }
 const dec = (h) => BigInt(h).toString();
 
 const PLAIN = [
@@ -36,7 +54,7 @@ const SAFE_EXEC = [ // chain, transaction, Safe nonce, Safe transaction hash, ca
 ];
 
 function bundleFromChain(chainId, hash) {
-  const t = JSON.parse(cast('tx', hash, '--rpc-url', RPC[chainId], '--json'));
+  const t = JSON.parse(read(chainId, 'tx', hash, '--json'));
   if (t.type !== '0x2') throw new Error('not an EIP-1559 transaction');
   if (t.accessList && t.accessList.length) throw new Error('has an access list');
   const b = C.validateBundle({ v: 1, kind: 'tx', chainId, from: getAddress(t.from), to: t.to ? getAddress(t.to) : null, value: dec(t.value), data: t.input,
@@ -61,7 +79,7 @@ for (const [chainId, hash, label] of CREATE) {
   try {
     const { b, sig } = bundleFromChain(chainId, hash);
     ok(b.to === null && (await recoverAddress({ hash: C.txSigningHash(b), signature: sig })) === b.from, `${label}: signing hash recovers the sender`);
-    const landed = getAddress(cast('receipt', hash, 'contractAddress', '--rpc-url', RPC[chainId]));
+    const landed = getAddress(read(chainId, 'receipt', hash, 'contractAddress'));
     ok(C.createdAddress(b.from, b.nonce) === landed, `${label}: derived address ${landed.slice(0, 10)}… equals the receipt`);
     const info = C.creationInfo(b.data);
     ok(info.size === (b.data.length - 2) / 2 && info.codeHash === cast('keccak', b.data), `${label}: ${info.size} bytes, fingerprint matches cast; ${info.args === null ? 'constructor values not separable' : info.args.length + ' constructor values'}`);
@@ -78,9 +96,9 @@ for (const [chainId, hash, label] of CREATE) {
 
 console.log('tokens: symbol and decimals come from the token contract');
 {
-  const usdt = await C.tokenInfo(fetch, 1, '0xdAC17F958D2ee523a2206206994597C13D831ec7');
+  const usdt = await patient(() => C.tokenInfo(fetch, 1, '0xdAC17F958D2ee523a2206206994597C13D831ec7'));
   ok(usdt?.symbol === 'USDT' && usdt.decimals === 6 && usdt.name === 'Tether USD', `USDT on Ethereum reads as ${JSON.stringify(usdt)}`);
-  const mkr = await C.tokenInfo(fetch, 1, '0x9f8F72aA9304c8B593d555F12eF6589cC3A579A2');
+  const mkr = await patient(() => C.tokenInfo(fetch, 1, '0x9f8F72aA9304c8B593d555F12eF6589cC3A579A2'));
   ok(mkr?.symbol === 'MKR' && mkr.decimals === 18, `a token that answers in bytes32 reads as ${JSON.stringify(mkr)}`);
   ok((await C.tokenInfo(fetch, 1, '0x000000000000000000000000000000000000dEaD')) === null, 'an address that is not a token gives nothing');
   const evil = '0x' + (32).toString(16).padStart(64, '0') + (12).toString(16).padStart(64, '0') + Buffer.from('US\nDT\u202e ok').toString('hex').padEnd(64, '0');
@@ -89,12 +107,12 @@ console.log('tokens: symbol and decimals come from the token contract');
 
 console.log('known tokens: every built-in entry must be what the chain says, and the list check must tell the real one from a namesake');
 {
-  const rpc = (id) => C.CHAINS[id].rpc[0]; const lists = {};
+  const lists = {};
   for (const [id, toks] of Object.entries(C.KNOWN_TOKENS)) {
-    try { lists[id] = (await (await fetch(`https://tokens.coingecko.com/${C.TOKEN_LISTS[id]}/all.json`)).json()).tokens; } catch { lists[id] = null; }
+    lists[id] = await patient(async () => (await (await fetch(`https://tokens.coingecko.com/${C.TOKEN_LISTS[id]}/all.json`, { signal: AbortSignal.timeout(30000) })).json()).tokens) || null;
     for (const [addr, [sym, , dec]] of Object.entries(toks)) {
       try {
-        const s = cast('call', addr, 'symbol()(string)', '--rpc-url', rpc(id)).replace(/"/g, ''), d = cast('call', addr, 'decimals()(uint8)', '--rpc-url', rpc(id));
+        const s = read(id, 'call', addr, 'symbol()(string)').replace(/"/g, ''), d = read(id, 'call', addr, 'decimals()(uint8)');
         const onList = lists[id]?.find((t) => t.address.toLowerCase() === addr.toLowerCase());
         ok(getAddress(addr) === addr && s === sym && Number(d) === dec && (!onList || onList.decimals === dec), `${C.CHAINS[id].name} ${sym} ${addr.slice(0, 10)}…: chain says ${s}, ${d} decimals${onList ? `; CoinGecko has it as ${onList.symbol}` : sym === 'GEN' ? '' : '; NOT on CoinGecko list'}`);
       } catch (e) { ok(false, `${C.CHAINS[id].name} ${sym}: ${e.message.split('\n')[0]}`); }
@@ -105,11 +123,13 @@ console.log('known tokens: every built-in entry must be what the chain says, and
   const e1 = C.tokenStanding(1, fake, 'usdt', null);
   ok(e1.state === 'elsewhere' && e1.others[0] === usdt, 'a contract calling itself USDT at another address is flagged, even offline');
   ok(Array.isArray(L) && L.length > 1000, `CoinGecko's Ethereum list was read (${L?.length} tokens)`);
-  const listed = L.find((t) => !C.knownToken(1, t.address) && L.filter((u) => u.symbol === t.symbol).length === 1);
-  ok(C.tokenStanding(1, listed.address, listed.symbol, L).state === 'listed', `a listed token (${C.cleanText(listed.symbol)}) is found by address`);
-  const e2 = C.tokenStanding(1, fake, listed.symbol, L);
-  ok(e2.state === 'elsewhere' && e2.others.length === 1 && e2.others[0] === getAddress(listed.address), 'the same symbol at an unlisted address points to the listed one');
-  ok(C.tokenStanding(1, fake, 'NOSUCHTOKEN123', L).state === 'unlisted' && C.tokenStanding(1, fake, 'NOSUCHTOKEN123', null).state === 'unchecked', 'unlisted and unchecked are told apart');
+  if (Array.isArray(L)) {
+    const listed = L.find((t) => !C.knownToken(1, t.address) && L.filter((u) => u.symbol === t.symbol).length === 1);
+    ok(C.tokenStanding(1, listed.address, listed.symbol, L).state === 'listed', `a listed token (${C.cleanText(listed.symbol)}) is found by address`);
+    const e2 = C.tokenStanding(1, fake, listed.symbol, L);
+    ok(e2.state === 'elsewhere' && e2.others.length === 1 && e2.others[0] === getAddress(listed.address), 'the same symbol at an unlisted address points to the listed one');
+    ok(C.tokenStanding(1, fake, 'NOSUCHTOKEN123', L).state === 'unlisted' && C.tokenStanding(1, fake, 'NOSUCHTOKEN123', null).state === 'unchecked', 'unlisted and unchecked are told apart');
+  }
   ok(C.tokenStanding(1, fake, 'X', [{ address: 'not an address', symbol: 'X' }, null, { symbol: 'X' }]).state === 'unlisted', 'malformed list entries are ignored');
 }
 
@@ -125,7 +145,7 @@ for (const [chainId, hash, nonce, expected, nCalls, nSigs] of SAFE_EXEC) {
     const batch = node.children[0];
     ok(batch.children.length === nCalls, `batch unpacks to ${batch.children.length} calls`);
     const signers = await C.recoverSafeSigners(hs.safeTxHash, node.signatures);
-    const owners = cast('call', b.to, 'getOwners()(address[])', '--rpc-url', RPC[chainId]).replace(/[\[\]\s]/g, '').split(',').map((a) => getAddress(a)); // not .map(getAddress): map's index would be read as a chain ID
+    const owners = read(chainId, 'call', b.to, 'getOwners()(address[])').replace(/[\[\]\s]/g, '').split(',').map((a) => getAddress(a)); // not .map(getAddress): map's index would be read as a chain ID
     ok(signers.length === nSigs && signers.every((s) => s.owner && owners.includes(s.owner)), `${nSigs} signers recovered, all current owners` + (signers.length === nSigs ? '' : ` (got ${JSON.stringify(signers)} vs ${owners})`));
     const wrong = C.safeHashes(chainId, b.to, { ...node.inner, nonce: String(nonce + 1) });
     const bad = await C.recoverSafeSigners(wrong.safeTxHash, node.signatures);
@@ -135,7 +155,10 @@ for (const [chainId, hash, nonce, expected, nCalls, nSigs] of SAFE_EXEC) {
 
 console.log('transport: frames reassemble, tampering is caught, extra fields are refused');
 {
-  const { b } = bundleFromChain(1, PLAIN[1][1]);
+  // A made-up token transfer: this part tests the frames, so it reads nothing from a chain.
+  const b = C.validateBundle({ v: 1, kind: 'tx', chainId: 1, from: getAddress('0x' + '11'.repeat(20)), to: '0xdAC17F958D2ee523a2206206994597C13D831ec7', value: '0',
+    data: '0xa9059cbb' + createHash('sha256').update('to').digest('hex').slice(0, 40).padStart(64, '0') + createHash('sha256').update('amount').digest('hex').slice(0, 16).padStart(64, '0'),
+    nonce: '7', gasLimit: '65000', maxFeePerGas: '30000000000', maxPriorityFeePerGas: '1500000000' });
   const payload = deflateRawSync(Buffer.from(JSON.stringify(b))).toString('base64url');
   const id = createHash('sha256').update(payload).digest('hex').slice(0, 8);
   const size = 120; const n = Math.ceil(payload.length / size);
@@ -260,5 +283,6 @@ if (dir) {
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../cli/csign.mjs', import.meta.url)), 'send', '--chain', 'base', '--from', '0x0000000000000000000000000000000000000001', '--to', '0x0000000000000000000000000000000000000002'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
   ok(r.status === 1 && /needs a person at a terminal/.test(r.stderr) && !/staged/.test(r.stdout), 'send refuses to run without a terminal, before staging anything');
 }
+if (unread) console.log(`\n${unread} read${unread === 1 ? '' : 's'} got no answer from any public node. Those failures come from the network: run the tests again.`);
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
