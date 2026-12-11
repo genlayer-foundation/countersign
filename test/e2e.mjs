@@ -23,7 +23,8 @@ for (const f of readdirSync(dir)) {
   const h = b.kind === 'tx' ? C.txSigningHash(b) : C.safeHashes(b.chainId, b.safe, b.safeTx).safeTxHash;
   const good = h === rec.hash && C.confirmCode(h) === code(rec.hash);
   if (!good) fail++;
-  const node = await C.decodeCall(b.chainId, (b.safeTx || b).to, (b.safeTx || b).data);
+  const inner = b.safeTx || b; // a contract creation has no destination and nothing to decode as a call
+  const node = inner.to ? await C.decodeCall(b.chainId, inner.to, inner.data) : { name: 'a contract creation', children: [] };
   const count = (n) => 1 + n.children.reduce((a, c) => a + count(c), 0);
   console.log(`  ${good ? 'ok  ' : 'FAIL'} ${rec.id} ${b.kind.padEnd(9)} ${fr.length} frame(s), QR version up to ${maxV}; verifier hash ${good ? 'equals' : 'DIFFERS from'} the CLI's; code ${C.confirmCode(h)}; decodes to ${node.name} with ${count(node) - 1} nested call(s)`);
 }
