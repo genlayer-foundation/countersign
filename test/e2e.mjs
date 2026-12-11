@@ -16,7 +16,8 @@ function pixels(text, version, scale = 4, quiet = 4) {
   return { px, w, version: q.version };
 }
 for (const f of readdirSync(dir)) {
-  const rec = JSON.parse(readFileSync(join(dir, f), 'utf8')); const fr = frames(rec, 360); const col = new C.Collector(); const maxV = qrVersion(fr);
+  const rec = JSON.parse(readFileSync(join(dir, f), 'utf8')); if (!rec.bundle) continue; // the token list cache sits in the same folder
+  const fr = frames(rec, 360); const col = new C.Collector(); const maxV = qrVersion(fr);
   // Every frame is drawn at one version, as `csign sign` draws them, and must still be readable.
   for (const t of fr) { const { px, w, version } = pixels(t, maxV); if (version !== maxV) { console.log('  FAIL frames differ in size'); fail++; break; } const hit = jsQR(px, w, w); if (!hit) { console.log('  FAIL frame not readable'); fail++; break; } col.add(hit.data); }
   const b = await C.inflatePayload(col.payload(), async (x) => new Uint8Array(inflateRawSync(x)));
