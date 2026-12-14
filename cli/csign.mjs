@@ -170,11 +170,15 @@ function report(rec, next = true) {
 export function frames(rec, size) {
   const payload = deflateRawSync(Buffer.from(JSON.stringify(rec.bundle)), { level: 9 }).toString('base64url');
   const id = createHash('sha256').update(payload).digest('hex').slice(0, 8);
-  const n = Math.ceil(payload.length / size);
-  return Array.from({ length: n }, (_, i) => `CS1:${id}:${i + 1}:${n}:${payload.slice(i * size, (i + 1) * size)}`);
+  // Equal parts (lengths differ by one character at most), so the last frame is not a much smaller code.
+  const n = Math.ceil(payload.length / size); const at = (i) => Math.floor((i * payload.length) / n);
+  return Array.from({ length: n }, (_, i) => `CS1:${id}:${i + 1}:${n}:${payload.slice(at(i), at(i + 1))}`);
 }
-export function qrText(text, quiet = 3) {
-  const q = QRCode.create(text, { errorCorrectionLevel: 'L' }); const n = q.modules.size; const d = q.modules.data;
+// The smallest QR version that holds every frame. All frames are drawn at this one version, so the code keeps
+// its size while it animates; a frame that needs less is padded, as the QR standard provides.
+export function qrVersion(texts) { return Math.max(...texts.map((t) => QRCode.create(t, { errorCorrectionLevel: 'L' }).version)); }
+export function qrText(text, quiet = 3, version) {
+  const q = QRCode.create(text, { errorCorrectionLevel: 'L', version }); const n = q.modules.size; const d = q.modules.data;
   const dark = (x, y) => x >= 0 && y >= 0 && x < n && y < n && d[y * n + x];
   const lines = [];
   for (let y = -quiet; y < n + quiet; y += 2) {
@@ -188,10 +192,11 @@ export function qrText(text, quiet = 3) {
 // end, so a footer longer than the window cannot wrap, scroll the screen and pile up.
 function animate(rec, o, footer) {
   const fr = frames(rec, Number(o.chunk || 360)); const ms = Number(o.ms || 220); let i = 0;
+  const version = qrVersion(fr); const codes = fr.map((t) => qrText(t, 3, version).split('\n'));
   const out = process.stdout; out.write('\x1b[?25l\x1b[?7l\x1b[2J');
   const draw = () => {
     const cols = out.columns || 80; const rows = out.rows || 24;
-    const qr = qrText(fr[i]).split('\n'); const fits = qr.length + 2 <= rows;
+    const qr = codes[i]; const fits = qr.length + 2 <= rows;
     const foot = [`${rec.id}   frame ${String(i + 1).padStart(String(fr.length).length)} of ${fr.length}`, footer].map((l) => ' ' + l.slice(0, cols - 2));
     out.write('\x1b[H' + (fits ? qr : qr.slice(0, rows - 3)).map((l) => l + '\x1b[K').join('\n') + '\n' + foot.map((l) => l + '\x1b[K').join('\n') + (fits ? '' : '\n make this window taller or the text smaller: the code is cut off\x1b[K') + '\x1b[J');
     i = (i + 1) % fr.length;

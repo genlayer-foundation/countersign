@@ -260,5 +260,27 @@ if (dir) {
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../cli/csign.mjs', import.meta.url)), 'send', '--chain', 'base', '--from', '0x0000000000000000000000000000000000000001', '--to', '0x0000000000000000000000000000000000000002'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
   ok(r.status === 1 && /needs a person at a terminal/.test(r.stderr) && !/staged/.test(r.stdout), 'send refuses to run without a terminal, before staging anything');
 }
+// The animated code must not change size from frame to frame: every frame is the same number of characters
+// wide and tall, whatever the payload length, and the frames still reassemble and read back from pixels.
+{
+  console.log('\nQR frames keep one size');
+  const { frames, qrVersion, qrText } = await import('../cli/csign.mjs');
+  const { default: QRCode } = await import('qrcode'); const { default: jsQR } = await import('jsqr');
+  const strip = (l) => l.replace(/\x1b\[[0-9;]*m/g, '');
+  for (const bytes of [10, 700, 1337, 3000, 9001]) {
+    const rec = { bundle: { kind: 'tx', data: '0x' + Array.from({ length: Math.ceil(bytes / 64) }, (_, k) => createHash('sha512').update(`${bytes}:${k}`).digest('hex')).join('').slice(0, bytes * 2) } };
+    const fr = frames(rec, 360); const v = qrVersion(fr); const pics = fr.map((t) => qrText(t, 3, v).split('\n'));
+    const sizes = new Set(pics.map((p) => `${p.length}x${p.map((l) => strip(l).length).join(',')}`));
+    const col = new C.Collector(); let read = true;
+    for (const t of fr) {
+      const q = QRCode.create(t, { errorCorrectionLevel: 'L', version: v }); const n = q.modules.size, sc = 4, qz = 4, w = (n + 2 * qz) * sc; const px = new Uint8ClampedArray(w * w * 4).fill(255);
+      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.modules.data[y * n + x]) for (let dy = 0; dy < sc; dy++) for (let dx = 0; dx < sc; dx++) { const o = (((y + qz) * sc + dy) * w + (x + qz) * sc + dx) * 4; px[o] = px[o + 1] = px[o + 2] = 0; }
+      const hit = jsQR(px, w, w); if (!hit || hit.data !== t) read = false; else col.add(hit.data);
+    }
+    const whole = read && col.payload() === deflateRawSync(Buffer.from(JSON.stringify(rec.bundle)), { level: 9 }).toString('base64url');
+    const lens = fr.map((t) => t.split(':')[4].length);
+    ok(sizes.size === 1 && whole && Math.max(...lens) - Math.min(...lens) <= 1 && Math.max(...lens) <= 360, `${fr.length} frame(s): one size (QR version ${v}), parts of ${Math.min(...lens)}-${Math.max(...lens)} characters, all read back`);
+  }
+}
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
