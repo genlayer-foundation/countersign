@@ -274,7 +274,7 @@ async function cmdLedger(o) {
 async function cmdSign(o) {
   const rec = load(o._[0]); const b = rec.bundle; const c = chainOf(rec.local.chain); const rpc = c.rpc[0];
   const w = walletOf(o, rec);
-  if (rec.signed && !o.force) stop('already signed; use `csign publish`');
+  if (rec.signed && !o.force) stop(rec.published ? 'already signed and published' : 'already signed; use `csign publish`');
   if (b.kind === 'tx') {
     if (cast('nonce', '--rpc-url', rpc, b.from) !== b.nonce) stop('the account nonce has moved since staging; stage again');
     let signed = w.kind === 'ledger' && !o['via-cast'] ? await signOnLedger(rec, o, w) : null;
@@ -307,8 +307,10 @@ async function cmdSign(o) {
       const sig = r.stdout.trim();
       try { cast('wallet', 'verify', '--address', b.signer, '--no-hash', rec.hash, sig); } catch { stop('the signature is not from the expected owner over the Safe transaction hash. Not kept.'); }
       rec.signed = sig; save(rec); console.log('   signed; the signature is from the expected owner over the staged hash');
-      console.log(`next:  csign publish ${rec.id}   (posts the signature to Safe's service)`);
     } finally { rmSync(tmp, { recursive: true, force: true }); }
+    // One flow, as for a transaction: the signature goes to Safe's service, where the other owners see it.
+    if (o['no-publish']) { console.log(`next:  csign publish ${rec.id}   (posts the signature to Safe's service)`); return; }
+    return cmdPublish({ _: [rec.id] });
   }
 }
 
@@ -335,14 +337,15 @@ function cmdPublish(o) {
     if (b.to === null) console.log(lc(r.contractAddress || '') === lc(rec.local.creates) ? `   contract created at ${rec.local.creates}` : `   WARNING: the node reports the contract at ${r.contractAddress}, staging expected ${rec.local.creates}`);
     rec.published = { txid, block: BigInt(r.blockNumber).toString(), status: r.status, ...(b.to === null ? { contract: r.contractAddress } : {}) }; save(rec);
   } else {
-    if (!c.safe) stop('no Safe service configured for that chain');
+    const kept = `The signature is kept: \`csign publish ${rec.id}\` tries again.`;
+    if (!c.safe) stop(`Safe's service does not cover ${rec.local.chain}, so the signature was not posted. It is kept under ${rec.id}.`);
     const s = b.safeTx; const api = `https://api.safe.global/tx-service/${c.safe}/api`;
     const head = spawnSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '-m', '20', `${api}/v1/multisig-transactions/${rec.hash}/`], { encoding: 'utf8' }).stdout;
     const post = (url, body) => spawnSync('curl', ['-s', '-m', '30', '-o', '/dev/stderr', '-w', '%{http_code}', '-X', 'POST', '-H', 'content-type: application/json', '--data', JSON.stringify(body), url], { encoding: 'utf8' });
     const r = head === '200' ? post(`${api}/v1/multisig-transactions/${rec.hash}/confirmations/`, { signature: rec.signed })
       : post(`${api}/v2/safes/${b.safe}/multisig-transactions/`, { safe: b.safe, to: s.to, value: s.value, data: s.data === '0x' ? null : s.data, operation: s.operation, gasToken: s.gasToken,
         safeTxGas: Number(s.safeTxGas), baseGas: Number(s.baseGas), gasPrice: s.gasPrice, refundReceiver: s.refundReceiver, nonce: Number(s.nonce), contractTransactionHash: rec.hash, sender: b.signer, signature: rec.signed });
-    if (r.stdout !== '201') stop(`Safe's service answered HTTP ${r.stdout}: ${(r.stderr || '').slice(0, 400)}`);
+    if (r.stdout !== '201') stop(`Safe's service answered HTTP ${r.stdout || 'nothing'}: ${(r.stderr || '').slice(0, 400)}\n${kept}`);
     console.log(head === '200' ? 'signature added to the queued transaction' : 'transaction proposed with this signature'); rec.published = { at: new Date().toISOString() }; save(rec);
   }
 }
