@@ -117,7 +117,9 @@ Tested once by hand (1 Dec 2026), Stax, Ethereum app 1.24.0: a Safe deployment (
 
 Signer support: Ledger by hand, keystore file by a scripted run; Trezor, cloud keys and `--interactive` are passed through to `cast` and have not been run.
 
-Not yet tested: `csign publish` for Safe signatures; `csign stage safe-exec` on a chain Safe's service does not cover.
+Run by hand (11 and 14 Dec 2026): Safe owner signatures posted to Safe's service with `csign publish` on Ethereum, Base and the GenLayer chain. Since then `csign sign` posts the signature in the same flow; that joined flow has not been run yet.
+
+Not yet tested: `csign stage safe-exec` on a chain Safe's service does not cover.
 
 ## Limits
 
