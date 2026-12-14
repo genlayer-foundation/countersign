@@ -159,7 +159,7 @@ async function tokenList(chainId) {
   const kept = async () => { try { const hit = c && (await c.match(url)); return hit ? (await hit.json()).tokens : null; } catch { return null; } };
   if (at[url] && Date.now() - at[url] < 864e5) { const t = await kept(); if (Array.isArray(t)) return t; }
   try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(C.LOOKUP_MS) }); if (!r.ok) throw new Error('HTTP ' + r.status);
+    const r = await fetch(url, { signal: C.limit() }); if (!r.ok) throw new Error('HTTP ' + r.status);
     const copy = r.clone(); const t = (await r.json()).tokens; if (!Array.isArray(t)) throw new Error('not a token list');
     try { if (c) { await c.put(url, copy); at[url] = Date.now(); store.set('cs.lists', at); } } catch { /* list still usable this once */ }
     return t;
@@ -313,7 +313,7 @@ autoScan();
 $('read').addEventListener('click', fromPaste);
 $('online').checked = store.get('cs.online', true);
 $('online').addEventListener('change', () => store.set('cs.online', online()));
-window.__countersign = { C, render }; // for the test harness
+window.__countersign = { render }; // for a test harness
 
 // ---------- opened from IPFS: the copy never changes, so its version goes into the name ----------
 // An IPFS address is a hash of the page. A newer verifier lives at a different address and is installed next to

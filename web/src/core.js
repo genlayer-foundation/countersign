@@ -303,6 +303,8 @@ export function collectAddresses(node, acc = []) {
 export const BLOCKSCOUT = { 1: 'eth.blockscout.com', 8453: 'base.blockscout.com', 10: 'optimism.blockscout.com', 42161: 'arbitrum.blockscout.com' };
 // How long one lookup may take. A request that never answers must not hold the page.
 export const LOOKUP_MS = 8000;
+// An older browser has no such signal: there the request simply has no limit, as before.
+export const limit = () => (AbortSignal.timeout ? AbortSignal.timeout(LOOKUP_MS) : undefined);
 const hurry = (e) => (e && e.name === 'TimeoutError' ? `no answer in ${LOOKUP_MS / 1000} seconds` : 'could not be reached');
 // One set of sources serves one transaction. A source that fails, refuses or does not cover the chain is not
 // asked again for the rest of that transaction, so a batch of many contracts cannot repeat the same dead request.
@@ -312,7 +314,7 @@ export function onlineSources(fetchFn, cache = new Map()) {
   // The answer as JSON, null for "not there", undefined when the source is switched off. Throws when it fails.
   const ask = async (name, chainId, url) => {
     if (off.has(name) || off.has(name + ':' + chainId)) return undefined;
-    let r; try { r = await fetchFn(url, { signal: AbortSignal.timeout(LOOKUP_MS) }); }
+    let r; try { r = await fetchFn(url, { signal: limit() }); }
     catch (e) { off.set(name, hurry(e)); throw new Error(`${name} ${off.get(name)}`); }
     if (r.status === 404) return null;
     if (r.status === 400) { // Sourcify answers this for a chain it does not cover: an ordinary answer, asked once
@@ -432,7 +434,7 @@ export async function ethCall(fetchFn, chainId, to, data) {
   const urls = CHAINS[chainId]?.rpc || []; const results = [];
   for (const url of urls) {
     try {
-      const r = await fetchFn(url, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(LOOKUP_MS),
+      const r = await fetchFn(url, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: limit(),
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] }) });
       const j = await r.json(); if (j.result) results.push(j.result);
     } catch { /* next node */ }
