@@ -301,44 +301,76 @@ export function collectAddresses(node, acc = []) {
 
 // ---------- online sources (the phone's own, never the staging machine's) ----------
 export const BLOCKSCOUT = { 1: 'eth.blockscout.com', 8453: 'base.blockscout.com', 10: 'optimism.blockscout.com', 42161: 'arbitrum.blockscout.com' };
+// How long one lookup may take. A request that never answers must not hold the page.
+export const LOOKUP_MS = 8000;
+const hurry = (e) => (e && e.name === 'TimeoutError' ? `no answer in ${LOOKUP_MS / 1000} seconds` : 'could not be reached');
+// One set of sources serves one transaction. A source that fails, refuses or does not cover the chain is not
+// asked again for the rest of that transaction, so a batch of many contracts cannot repeat the same dead request.
 export function onlineSources(fetchFn, cache = new Map()) {
-  const getJson = async (url) => { const r = await fetchFn(url); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
+  const off = new Map(); // source name -> why it is no longer asked
+  const miss = new Map(); // "nothing there" answers, kept only while this page is open: a contract may be verified later
+  // The answer as JSON, null for "not there", undefined when the source is switched off. Throws when it fails.
+  const ask = async (name, chainId, url) => {
+    if (off.has(name) || off.has(name + ':' + chainId)) return undefined;
+    let r; try { r = await fetchFn(url, { signal: AbortSignal.timeout(LOOKUP_MS) }); }
+    catch (e) { off.set(name, hurry(e)); throw new Error(`${name} ${off.get(name)}`); }
+    if (r.status === 404) return null;
+    if (r.status === 400) { // Sourcify answers this for a chain it does not cover: an ordinary answer, asked once
+      let j = null; try { j = await r.json(); } catch { /* no body */ }
+      if (j?.customCode === 'unsupported_chain') off.set(name + ':' + chainId, 'does not cover this chain');
+      return null;
+    }
+    if (r.status === 429) { off.set(name, 'is refusing more requests for now'); throw new Error(`${name} ${off.get(name)}`); }
+    if (!r.ok) throw new Error(`${name} HTTP ${r.status}`);
+    return r.json();
+  };
   return {
+    // Sources that stopped answering during this transaction, for one line on the page. A chain a source does
+    // not cover is not listed: that is an ordinary answer.
+    stopped: () => [...off].filter(([k]) => !k.includes(':')).map(([name, why]) => ({ name, why })),
     // Verified ABI of the contract, and of its implementation when it is a proxy. Sourcify first, then Blockscout.
-    // "Not verified there" (HTTP 404) and "chain not covered" (HTTP 400) are ordinary answers, not failures.
     async abiFor(chainId, address) {
       const key = `abi:${chainId}:${address.toLowerCase()}`;
-      if (cache.has(key)) return cache.get(key);
-      const quiet = async (url) => { const r = await fetchFn(url); if (r.status === 404 || r.status === 400) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
-      const errors = []; let out = null;
+      const kept = cache.has(key) ? cache.get(key) : null;
+      if (kept && Array.isArray(kept.abi)) return Object.assign(kept.abi, { from: kept.from });
+      if (miss.has(key)) return null;
+      const errors = []; let out = null; let asked = 0;
       try {
         const base = 'https://sourcify.dev/server/v2/contract/';
-        const j = await quiet(`${base}${chainId}/${address}?fields=abi,proxyResolution`);
+        const j = await ask('Sourcify', chainId, `${base}${chainId}/${address}?fields=abi,proxyResolution`);
+        if (j !== undefined) asked++;
         let abi = Array.isArray(j?.abi) ? j.abi : [];
         const impl = j?.proxyResolution?.isProxy && j.proxyResolution.implementations?.[0]?.address;
-        if (impl) { const k = await quiet(`${base}${chainId}/${impl}?fields=abi`); if (Array.isArray(k?.abi)) abi = abi.concat(k.abi); }
+        if (impl) { const k = await ask('Sourcify', chainId, `${base}${chainId}/${impl}?fields=abi`); if (Array.isArray(k?.abi)) abi = abi.concat(k.abi); }
         if (abi.length) { out = abi; out.from = 'Sourcify'; }
-      } catch (e) { errors.push('Sourcify ' + e.message); }
+      } catch (e) { errors.push(e.message); }
       const host = BLOCKSCOUT[chainId];
       if (!out && host) try {
-        const j = await quiet(`https://${host}/api/v2/smart-contracts/${address}`);
+        const j = await ask('Blockscout', chainId, `https://${host}/api/v2/smart-contracts/${address}`);
+        if (j !== undefined) asked++;
         let abi = Array.isArray(j?.abi) ? j.abi : [];
         for (const im of (j?.implementations || []).slice(0, 2)) {
           const a = im.address_hash || im.address; if (!a) continue;
-          const k = await quiet(`https://${host}/api/v2/smart-contracts/${a}`); if (Array.isArray(k?.abi)) abi = abi.concat(k.abi);
+          const k = await ask('Blockscout', chainId, `https://${host}/api/v2/smart-contracts/${a}`); if (Array.isArray(k?.abi)) abi = abi.concat(k.abi);
         }
         if (abi.length) { out = abi; out.from = 'Blockscout'; }
-      } catch (e) { errors.push('Blockscout ' + e.message); }
+      } catch (e) { errors.push(e.message); }
       if (!out && errors.length) throw new Error(errors.join('; '));
-      cache.set(key, out); return out;
+      // Only a real answer is remembered: "not verified" from every source that was asked, or a found ABI.
+      if (out) cache.set(key, { abi: out, from: out.from }); else if (asked) miss.set(key, null);
+      return out;
     },
     async signatureFor(selector) {
       const key = 'sig:' + selector;
-      if (cache.has(key)) return cache.get(key);
-      const j = await getJson('https://api.openchain.xyz/signature-database/v1/lookup?function=' + selector);
+      const kept = cache.has(key) ? cache.get(key) : null; if (typeof kept === 'string') return kept;
+      if (miss.has(key)) return null;
+      const j = await ask('OpenChain', 0, 'https://api.openchain.xyz/signature-database/v1/lookup?function=' + selector);
+      if (j === undefined) return null;
+      if (j === null) { miss.set(key, null); return null; }
       const list = j?.result?.function?.[selector] || [];
       const pick = list.find((x) => !x.filtered) || null; const out = pick ? pick.name : null;
-      cache.set(key, out); return out;
+      if (out) cache.set(key, out); else miss.set(key, null);
+      return out;
     },
   };
 }
@@ -400,7 +432,7 @@ export async function ethCall(fetchFn, chainId, to, data) {
   const urls = CHAINS[chainId]?.rpc || []; const results = [];
   for (const url of urls) {
     try {
-      const r = await fetchFn(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+      const r = await fetchFn(url, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(LOOKUP_MS),
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] }) });
       const j = await r.json(); if (j.result) results.push(j.result);
     } catch { /* next node */ }

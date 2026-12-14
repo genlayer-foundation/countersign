@@ -10,11 +10,14 @@ const store = {
 };
 const seen = () => store.get('cs.seen', {});
 const online = () => $('online').checked;
-const abiCache = { has: (k) => store.get('cs.cache', {})[k] !== undefined, get: (k) => store.get('cs.cache', {})[k],
+const abiCache = { has: (k) => store.get('cs.cache', {})[k] != null, get: (k) => store.get('cs.cache', {})[k],
   set: (k, v) => { const c = store.get('cs.cache', {}); c[k] = v; store.set('cs.cache', c); } };
 
 // ---------- intake ----------
 let collector = new C.Collector(); let stream = null; let raf = 0;
+// Each transaction opened gets a number. Work that finishes late for an earlier one is dropped.
+let run = 0;
+let opening = false; // the camera has been asked for and has not answered yet
 function status(msg, kind) { const s = $('status'); s.textContent = msg; s.dataset.kind = kind || ''; }
 async function accept(text) {
   const st = collector.add(text);
@@ -29,9 +32,11 @@ async function open(load) {
   catch (e) { status('This could not be read as a transaction: ' + e.message, 'bad'); }
 }
 async function startCamera() {
-  collector = new C.Collector(); $('result').hidden = true;
+  if (opening) return; opening = true;
+  run++; collector = new C.Collector(); $('result').hidden = true;
   try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } }, audio: false }); }
   catch (e) { status('The camera is not available here (' + e.name + '). Paste the frames instead.', 'bad'); return; }
+  finally { opening = false; }
   const v = $('video'); v.srcObject = stream; v.hidden = false; await v.play(); $('scan').textContent = 'Stop scanning';
   status('Point the camera at the code on the other screen', '');
   const canvas = document.createElement('canvas'); const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -54,7 +59,7 @@ function stopCamera() {
 }
 async function fromPaste() {
   const txt = $('paste').value.trim(); if (!txt) return;
-  collector = new C.Collector();
+  run++; stopCamera(); collector = new C.Collector();
   if (txt.startsWith('{')) return open(async () => C.validateBundle(JSON.parse(txt)));
   let any = false; for (const part of txt.split(/\s+/)) any = (await accept(part)) || any;
   if (!any) status('That is neither a set of frames nor a transaction in JSON form.', 'bad');
@@ -84,7 +89,8 @@ function addressRow(address, role) {
   });
   row.append(note); return row;
 }
-function callNode(n, chainId, depth = 0) {
+// pending: lookups from this phone are still running, so a missing name or amount is not yet final.
+function callNode(n, chainId, depth = 0, pending = false) {
   const box = el('div', 'call'); box.style.setProperty('--d', depth);
   const head = el('div', 'callhead');
   head.append(el('span', 'fn', n.name ? (n.args.length || n.selector ? n.name : n.name) : 'Unknown function ' + (n.selector || '')));
@@ -101,7 +107,7 @@ function callNode(n, chainId, depth = 0) {
     box.append(el('div', 'note bad', `Not the ${tk.symbol} that ${st.by} knows. ${st.by === 'this page' ? 'This page has' : 'The list has'} ${tk.symbol} at ${st.others.length === 1 ? 'this address' : `${st.others.length} other addresses, the first two`}:`));
     st.others.slice(0, 2).forEach((a) => box.append(hexEl(a)));
   } else if (st?.state === 'unlisted') box.append(el('div', 'hint', "Not on CoinGecko's token list. Many small or new tokens are not."));
-  else if (st?.state === 'unchecked' && isTk) box.append(el('div', 'hint', 'No token list was checked for this contract.'));
+  else if (st?.state === 'unchecked' && isTk && !pending) box.append(el('div', 'hint', 'No token list was checked for this contract.'));
   for (const a of n.args) {
     if (n.selector === C.EXEC_SELECTOR && ['data', 'signatures'].includes(a.name)) continue;
     if (n.name === 'multiSend' && a.name === 'transactions') continue;
@@ -110,19 +116,20 @@ function callNode(n, chainId, depth = 0) {
     if (a.type === 'address') { const h = hexEl(a.value, 'argval'); r.append(h); box.append(r); continue; }
     if (isTk && a.type === 'uint256') {
       if (tk) { shown = BigInt(a.value) === 2n ** 256n - 1n ? `unlimited ${tk.symbol}` : `${fmtUnits(a.value, tk.decimals)} ${tk.symbol}`; hint = `${a.value} in the token's smallest unit`; }
-      else hint = 'In the token\'s smallest unit. Its decimals were not read, so this is not the amount in whole tokens.';
+      else hint = pending ? 'In the token\'s smallest unit. Its decimals are being read.' : 'In the token\'s smallest unit. Its decimals were not read, so this is not the amount in whole tokens.';
     } else if (/^uint(256|128|96)$/.test(a.type) && a.value.length > 15) hint = `${fmtUnits(a.value)} if the token has 18 decimals`;
     else if (a.type.startsWith('bytes') && a.value.length > 74) shown = `${a.value.slice(0, 42)}… (${(a.value.length - 2) / 2} bytes)`;
     r.append(el('span', 'mono argval', shown)); if (hint) r.append(el('span', 'hint', hint)); box.append(r);
   }
-  box.append(el('div', 'src', n.source === 'none' ? 'Not decoded' : 'Decoded from: ' + n.source));
-  for (const note of n.notes) box.append(el('div', 'note bad', note));
+  const waiting = pending && n.source === 'none' && n.selector;
+  box.append(el('div', 'src', waiting ? 'Looking up this function…' : n.source === 'none' ? 'Not decoded' : 'Decoded from: ' + n.source));
+  if (!waiting) for (const note of n.notes) box.append(el('div', 'note bad', note));
   if (n.source === 'none' && n.data.length > 2) { const d = el('details'); d.append(el('summary', '', 'Raw data')); d.append(el('div', 'mono raw', n.data)); box.append(d); }
   const kids = n.children;
   if (kids.length > 12) {
-    const d = el('details'); d.append(el('summary', '', `${kids.length} calls in this batch. Open to read them.`));
-    kids.forEach((k, i) => { d.append(el('div', 'idx', `call ${i + 1} of ${kids.length}`)); d.append(callNode(k, chainId, depth + 1)); }); box.append(d);
-  } else kids.forEach((k, i) => { if (kids.length > 1) box.append(el('div', 'idx', `call ${i + 1} of ${kids.length}`)); box.append(callNode(k, chainId, depth + 1)); });
+    const d = el('details', 'batch'); d.append(el('summary', '', `${kids.length} calls in this batch. Open to read them.`));
+    kids.forEach((k, i) => { d.append(el('div', 'idx', `call ${i + 1} of ${kids.length}`)); d.append(callNode(k, chainId, depth + 1, pending)); }); box.append(d);
+  } else kids.forEach((k, i) => { if (kids.length > 1) box.append(el('div', 'idx', `call ${i + 1} of ${kids.length}`)); box.append(callNode(k, chainId, depth + 1, pending)); });
   return box;
 }
 function creationNode(b, created, chainId) {
@@ -152,7 +159,7 @@ async function tokenList(chainId) {
   const kept = async () => { try { const hit = c && (await c.match(url)); return hit ? (await hit.json()).tokens : null; } catch { return null; } };
   if (at[url] && Date.now() - at[url] < 864e5) { const t = await kept(); if (Array.isArray(t)) return t; }
   try {
-    const r = await fetch(url); if (!r.ok) throw new Error('HTTP ' + r.status);
+    const r = await fetch(url, { signal: AbortSignal.timeout(C.LOOKUP_MS) }); if (!r.ok) throw new Error('HTTP ' + r.status);
     const copy = r.clone(); const t = (await r.json()).tokens; if (!Array.isArray(t)) throw new Error('not a token list');
     try { if (c) { await c.put(url, copy); at[url] = Date.now(); store.set('cs.lists', at); } } catch { /* list still usable this once */ }
     return t;
@@ -162,36 +169,62 @@ function hashBlock(title, hash, lead) {
   const b = el('section', 'hash'); b.append(el('h2', '', title)); if (lead) b.append(el('p', 'lead', lead));
   const grid = el('div', 'hashgrid mono'); C.group4(hash).split(' ').forEach((g) => grid.append(el('span', '', g))); b.append(grid); return b;
 }
+// The page is drawn twice. First at once, from what the page knows by itself: the hash, the addresses and the
+// built-in function names never wait for the network. Then, with lookups on, the part that says what the
+// transaction does is drawn again with the names and token details this phone looked up.
 async function render(b) {
+  const mine = ++run; const live = () => mine === run;
   const out = $('result'); out.replaceChildren(); out.hidden = false; $('meter').hidden = true;
   const chain = C.CHAINS[b.chainId]; const chainName = chain ? chain.name : `chain ${b.chainId} (not known to this page)`;
-  const sources = online() ? C.onlineSources(fetch, abiCache) : {};
-  status(online() ? 'Read. Function names are being looked up from this phone.' : 'Read. Working offline: only built-in function names.', 'good');
   const isSign = b.kind === 'safe-sign';
   const target = isSign ? b.safeTx : b;
   const isCreate = !isSign && b.to === null;
   const created = isCreate ? C.createdAddress(b.from, b.nonce) : null;
-  const tree = isCreate ? { to: created, data: b.data, selector: null, name: null, args: [], source: 'none', children: [], notes: [] } : await C.decodeCall(b.chainId, target.to, target.data, sources);
-  if (isSign) { tree.operation = b.safeTx.operation; tree.value = b.safeTx.value; }
-  if (online()) { // token symbol and decimals, read from the token contracts by this phone
-    const seenTk = new Map(); const walk = async (n) => {
-      if (C.isTokenCall(n)) { if (!seenTk.has(n.to)) { const t = await C.tokenInfo(fetch, b.chainId, n.to); seenTk.set(n.to, t && { ...t, read: true }); } n.token = seenTk.get(n.to); }
-      for (const k of n.children) await walk(k);
-    }; await walk(tree);
-  }
-  { // where each token stands: known to this page (works offline), or on the chain's public token list
-    let list; const stand = async (n) => {
-      if (C.isTokenCall(n)) {
-        const own = C.knownToken(b.chainId, n.to);
-        if (!own && online() && list === undefined) list = await tokenList(b.chainId);
-        n.standing = C.tokenStanding(b.chainId, n.to, n.token?.symbol, list ?? null);
-        if (!n.token && own) n.token = own; // offline, the built-in entry still gives symbol and decimals
-      }
-      for (const k of n.children) await stand(k);
-    }; await stand(tree);
-  }
-  const isExec = !isSign && tree.selector === C.EXEC_SELECTOR && tree.inner;
+  const lookups = online() && !isCreate;
+  // The call tree, with token details. Without sources nothing leaves the phone.
+  const read = async (sources) => {
+    const tree = isCreate ? { to: created, data: b.data, selector: null, name: null, args: [], source: 'none', children: [], notes: [] } : await C.decodeCall(b.chainId, target.to, target.data, sources || {});
+    if (isSign) { tree.operation = b.safeTx.operation; tree.value = b.safeTx.value; }
+    if (sources) { // token symbol and decimals, read from the token contracts by this phone
+      const seenTk = new Map(); const walk = async (n) => {
+        if (C.isTokenCall(n)) { if (!seenTk.has(n.to)) { const t = await C.tokenInfo(fetch, b.chainId, n.to); seenTk.set(n.to, t && { ...t, read: true }); } n.token = seenTk.get(n.to); }
+        for (const k of n.children) await walk(k);
+      }; await walk(tree);
+    }
+    { // where each token stands: known to this page (works offline), or on the chain's public token list
+      let list; const stand = async (n) => {
+        if (C.isTokenCall(n)) {
+          const own = C.knownToken(b.chainId, n.to);
+          if (!own && sources && list === undefined) list = await tokenList(b.chainId);
+          n.standing = C.tokenStanding(b.chainId, n.to, n.token?.symbol, list ?? null);
+          if (!n.token && own) n.token = own; // offline, the built-in entry still gives symbol and decimals
+        }
+        for (const k of n.children) await stand(k);
+      }; await stand(tree);
+    }
+    return tree;
+  };
+  // What it does, and the addresses named inside. Drawn again when the lookups are in.
+  let uniq = [];
+  const body = (tree, pending, progress) => {
+    const box = el('div', 'body'); const what = el('section', 'what'); what.append(el('h2', '', 'What it does')); if (progress) what.append(progress);
+    let info = null;
+    if (isCreate) { const c = creationNode(b, created, b.chainId); what.append(c.box); info = c.info; } else what.append(callNode(tree, b.chainId, 0, pending));
+    box.append(what);
+    if (info) box.append(hashBlock('Code fingerprint', info.codeHash, 'keccak256 of everything this transaction deploys, constructor values included. Compare it with a build you trust.'));
+    const others = C.collectAddresses(tree).filter((a) => a.role !== 'target' && !/^0x0{40}$/.test(a.address) && ![b.from, b.to, b.safe, b.signer].includes(a.address));
+    uniq = [...new Map(others.map((a) => [a.address, a])).values()];
+    if (uniq.length && uniq.length <= 12) { const s = el('section', 'facts'); s.append(el('h2', '', 'Addresses named inside')); uniq.forEach((a) => s.append(addressRow(a.address, a.role))); box.append(s); }
+    else if (uniq.length > 12) {
+      const list = C.collectAddresses(tree).map((a) => a.address).join('\n');
+      box.append(hashBlock(`${uniq.length} addresses named inside`, C.keccak(new TextEncoder().encode(list)), 'Too many to compare by eye. This fingerprint covers every address in order; match it against the list you trust.'));
+    }
+    return box;
+  };
 
+  const first = await read(null);
+  if (!live()) return;
+  const isExec = !isSign && first.selector === C.EXEC_SELECTOR && first.inner;
   out.append(el('h1', '', isSign ? `A signature on a Safe transaction, ${chainName}` : isExec ? `Execution of a Safe transaction, ${chainName}` : isCreate ? `A contract creation on ${chainName}` : `A transaction on ${chainName}`));
   if (!chain) out.append(el('p', 'note bad', 'This page does not know that chain. The hash below is still correct for the data shown.'));
 
@@ -204,40 +237,36 @@ async function render(b) {
   }
   out.append(facts);
 
-  const what = el('section', 'what'); what.append(el('h2', '', 'What it does')); if (isCreate) {
-    const c = creationNode(b, created, b.chainId); what.append(c.box); out.append(what);
-    out.append(hashBlock('Code fingerprint', c.info.codeHash, 'keccak256 of everything this transaction deploys, constructor values included. Compare it with a build you trust.'));
-  } else { what.append(callNode(tree, b.chainId)); out.append(what); }
+  // Contracts whose functions the page does not know by itself: each is asked about once.
+  const unknown = new Set(); { const walk = (n) => { if (n.source === 'none' && n.selector) unknown.add(n.to); n.children.forEach(walk); }; walk(first); }
+  const progress = lookups && unknown.size ? el('p', 'plain', '') : null;
+  const tell = (done) => { if (progress) progress.textContent = `Looking up function names from this phone: ${done} of ${unknown.size} contract${unknown.size === 1 ? '' : 's'}. The hash below does not wait for this.`; };
+  tell(0);
+  let shown = body(first, lookups, progress); out.append(shown);
 
-  const others = C.collectAddresses(tree).filter((a) => a.role !== 'target' && !/^0x0{40}$/.test(a.address) && ![b.from, b.to, b.safe, b.signer].includes(a.address));
-  const uniq = [...new Map(others.map((a) => [a.address, a])).values()];
-  if (uniq.length && uniq.length <= 12) { const s = el('section', 'facts'); s.append(el('h2', '', 'Addresses named inside')); uniq.forEach((a) => s.append(addressRow(a.address, a.role))); out.append(s); }
-  else if (uniq.length > 12) {
-    const list = C.collectAddresses(tree).map((a) => a.address).join('\n');
-    out.append(hashBlock(`${uniq.length} addresses named inside`, C.keccak(new TextEncoder().encode(list)), 'Too many to compare by eye. This fingerprint covers every address in order; match it against the list you trust.'));
-  }
-
-  let finalHash;
+  let nonceRead = Promise.resolve();
   if (isSign) {
-    const h = C.safeHashes(b.chainId, b.safe, b.safeTx); finalHash = h.safeTxHash;
+    const h = C.safeHashes(b.chainId, b.safe, b.safeTx);
     out.append(hashBlock('Domain hash', h.domainHash, 'The Ledger shows two hashes for a Safe signature. Both must match.'));
     out.append(hashBlock('Message hash', h.messageHash));
     out.append(hashBlock('Safe transaction hash', h.safeTxHash, 'This one names the transaction in the Safe app and in emails.'));
   } else {
-    finalHash = C.txSigningHash(b);
     if (isExec) {
       const s = el('section', 'facts'); s.append(el('h2', '', 'The Safe transaction being executed')); out.append(s);
       const say = el('p', 'plain', online() ? 'Reading the Safe\'s current nonce from two nodes…' : 'Offline: the Safe transaction hash needs the Safe\'s current nonce, which this page cannot read.'); s.append(say);
-      if (online()) try {
-        const r = await C.ethCall(fetch, b.chainId, b.to, '0xaffed0e0'); const nonce = BigInt(r.result).toString();
-        const h = C.safeHashes(b.chainId, b.to, { ...tree.inner, nonce });
-        const signers = await C.recoverSafeSigners(h.safeTxHash, tree.signatures);
-        say.textContent = `Safe nonce ${nonce}, read from ${r.nodes} node${r.nodes === 1 ? '' : 's'}. ${signers.length} signature${signers.length === 1 ? '' : 's'} attached:`;
-        signers.forEach((x) => s.append(x.owner ? addressRow(x.owner, x.kind) : el('p', 'note bad', x.kind)));
-        out.append(hashBlock('Safe transaction hash', h.safeTxHash, 'Should equal the hash the signers approved.'));
-      } catch (e) { say.textContent = 'The Safe\'s nonce could not be read (' + e.message + '), so the Safe transaction hash is not shown.'; say.className = 'note bad'; }
+      if (online()) nonceRead = (async () => {
+        try {
+          const r = await C.ethCall(fetch, b.chainId, b.to, '0xaffed0e0'); const nonce = BigInt(r.result).toString();
+          const h = C.safeHashes(b.chainId, b.to, { ...first.inner, nonce });
+          const signers = await C.recoverSafeSigners(h.safeTxHash, first.signatures);
+          if (!live()) return;
+          say.textContent = `Safe nonce ${nonce}, read from ${r.nodes} node${r.nodes === 1 ? '' : 's'}. ${signers.length} signature${signers.length === 1 ? '' : 's'} attached:`;
+          signers.forEach((x) => s.append(x.owner ? addressRow(x.owner, x.kind) : el('p', 'note bad', x.kind)));
+          s.after(hashBlock('Safe transaction hash', h.safeTxHash, 'Should equal the hash the signers approved.'));
+        } catch (e) { if (live()) { say.textContent = 'The Safe\'s nonce could not be read (' + e.message + '), so the Safe transaction hash is not shown.'; say.className = 'note bad'; } }
+      })();
     }
-    out.append(hashBlock('Transaction hash to sign', finalHash, 'If the Ledger shows a transaction hash, it must be this one; reject if a single group differs. If it shows no hash, it is confirming only the sender and the fee above, and nothing else on this page.'));
+    out.append(hashBlock('Transaction hash to sign', C.txSigningHash(b), 'If the Ledger shows a transaction hash, it must be this one; reject if a single group differs. If it shows no hash, it is confirming only the sender and the fee above, and nothing else on this page.'));
   }
 
   const done = el('section', 'confirm');
@@ -249,11 +278,38 @@ async function render(b) {
     done.replaceChildren(el('p', 'lead', 'Remembered on this phone. Compare the Ledger screen with this page before approving.'));
   });
   done.append(btn); out.append(done);
-  status(online() ? 'Read and decoded on this phone.' : 'Read. Working offline: only built-in function names.', 'good');
+  status(!online() ? 'Read. Working offline: only built-in function names.' : lookups ? 'Read. Names and token details are being looked up from this phone.' : 'Read and decoded on this phone.', 'good');
   out.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (!lookups) { await nonceRead; return; }
+
+  // Second pass: the same tree with this phone's lookups, swapped in where the first one stands.
+  const base = C.onlineSources(fetch, abiCache); let asked = 0; const counted = new Set();
+  const sources = { ...base, abiFor: async (c, a) => { try { return await base.abiFor(c, a); } finally { if (unknown.has(a) && !counted.has(a)) { counted.add(a); if (live()) tell(++asked); } } } };
+  let full; try { full = await read(sources); } catch (e) { if (live() && progress) { progress.textContent = 'The lookups from this phone failed (' + e.message + '). Shown: what the page knows by itself.'; progress.className = 'note bad'; } await nonceRead; return; }
+  if (!live()) return;
+  const stopped = base.stopped(); const line = stopped.length ? el('p', 'note bad', stopped.map((x) => `${x.name} ${x.why}`).join('. ') + '. Some functions below were not looked up there.') : null;
+  const next = body(full, false, line);
+  // Keep the reader's place: batches they had opened stay open, and text above the viewport does not push the page.
+  const wasOpen = [...shown.querySelectorAll('details.batch')].map((d) => d.open); const now = [...next.querySelectorAll('details.batch')];
+  if (wasOpen.length === now.length) now.forEach((d, i) => { d.open = wasOpen[i]; });
+  const above = shown.getBoundingClientRect().bottom < 0; const before = shown.offsetHeight;
+  shown.replaceWith(next); if (above) scrollBy(0, next.offsetHeight - before); shown = next;
+  status('Read and decoded on this phone.', 'good');
+  await nonceRead;
 }
 
 $('scan').addEventListener('click', () => (stream ? stopCamera() : startCamera()));
+// The camera opens by itself in the home-screen copy, and in a tab where it was already allowed. A first visit
+// in a tab waits for the button, so nobody is asked for the camera before they know what the page is. It closes
+// when the page goes to the background and opens again on return, unless a transaction is on screen.
+async function autoScan() {
+  if (stream || !$('result').hidden || $('paste').value || document.visibilityState !== 'visible' || !navigator.mediaDevices) return;
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  let allowed = false; try { allowed = (await navigator.permissions.query({ name: 'camera' })).state === 'granted'; } catch { /* this browser does not say */ }
+  if ((standalone || allowed) && !stream && document.visibilityState === 'visible') startCamera();
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoScan(); else if (stream) stopCamera(); });
+autoScan();
 $('read').addEventListener('click', fromPaste);
 $('online').checked = store.get('cs.online', true);
 $('online').addEventListener('change', () => store.set('cs.online', online()));
