@@ -33,7 +33,7 @@ async function open(load) {
 }
 async function startCamera() {
   if (opening) return; opening = true;
-  run++; collector = new C.Collector(); $('result').hidden = true;
+  run++; collector = new C.Collector(); $('result').hidden = true; $('meter').hidden = true;
   try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } }, audio: false }); }
   catch (e) { status('The camera is not available here (' + e.name + '). Paste the frames instead.', 'bad'); return; }
   finally { opening = false; }
@@ -165,8 +165,9 @@ async function tokenList(chainId) {
     return t;
   } catch { return kept(); }
 }
-function hashBlock(title, hash, lead) {
-  const b = el('section', 'hash'); b.append(el('h2', '', title)); if (lead) b.append(el('p', 'lead', lead));
+// ref: a hash the device never shows. Drawn smaller, so it is not taken for one to match there.
+function hashBlock(title, hash, lead, ref) {
+  const b = el('section', ref ? 'hash ref' : 'hash'); b.append(el('h2', '', title)); if (lead) b.append(el('p', 'lead', lead));
   const grid = el('div', 'hashgrid mono'); C.group4(hash).split(' ').forEach((g) => grid.append(el('span', '', g))); b.append(grid); return b;
 }
 // The page is drawn twice. First at once, from what the page knows by itself: the hash, the addresses and the
@@ -244,12 +245,15 @@ async function render(b) {
   tell(0);
   let shown = body(first, lookups, progress); out.append(shown);
 
+  // The order follows the signer's hands: read what it does, say the addresses are checked, then match the hash
+  // on the device. So the hashes to match come after the button, and the way to the next transaction after them.
+  const toSign = [];
   let nonceRead = Promise.resolve();
   if (isSign) {
     const h = C.safeHashes(b.chainId, b.safe, b.safeTx);
-    out.append(hashBlock('Domain hash', h.domainHash, 'The Ledger shows two hashes for a Safe signature. Both must match.'));
-    out.append(hashBlock('Message hash', h.messageHash));
-    out.append(hashBlock('Safe transaction hash', h.safeTxHash, 'This one names the transaction in the Safe app and in emails.'));
+    out.append(hashBlock('Safe transaction hash', h.safeTxHash, 'Not on the Ledger. It names this transaction in the Safe app and in emails.', 1));
+    toSign.push(hashBlock('Domain hash', h.domainHash, 'The Ledger shows two hashes for a Safe signature. Both must match.'));
+    toSign.push(hashBlock('Message hash', h.messageHash));
   } else {
     if (isExec) {
       const s = el('section', 'facts'); s.append(el('h2', '', 'The Safe transaction being executed')); out.append(s);
@@ -262,11 +266,11 @@ async function render(b) {
           if (!live()) return;
           say.textContent = `Safe nonce ${nonce}, read from ${r.nodes} node${r.nodes === 1 ? '' : 's'}. ${signers.length} signature${signers.length === 1 ? '' : 's'} attached:`;
           signers.forEach((x) => s.append(x.owner ? addressRow(x.owner, x.kind) : el('p', 'note bad', x.kind)));
-          s.after(hashBlock('Safe transaction hash', h.safeTxHash, 'Should equal the hash the signers approved.'));
+          s.after(hashBlock('Safe transaction hash', h.safeTxHash, 'Not on the Ledger. It should equal the hash the signers approved.', 1));
         } catch (e) { if (live()) { say.textContent = 'The Safe\'s nonce could not be read (' + e.message + '), so the Safe transaction hash is not shown.'; say.className = 'note bad'; } }
       })();
     }
-    out.append(hashBlock('Transaction hash to sign', C.txSigningHash(b), 'If the Ledger shows a transaction hash, it must be this one; reject if a single group differs. If it shows no hash, it is confirming only the sender and the fee above, and nothing else on this page.'));
+    toSign.push(hashBlock('Transaction hash to sign', C.txSigningHash(b), 'If the Ledger shows a transaction hash, it must be this one; reject if a single group differs. If it shows no hash, it is confirming only the sender and the fee above, and nothing else on this page.'));
   }
 
   const done = el('section', 'confirm');
@@ -275,9 +279,12 @@ async function render(b) {
     const all = seen(); const now = new Date().toISOString();
     for (const a of [isSign ? b.safe : b.from, isSign ? b.signer : (b.to || created), ...uniq.slice(0, 12).map((x) => x.address)]) all[a] = { label: all[a]?.label || '', first: all[a]?.first || now, count: (all[a]?.count || 0) + 1 };
     store.set('cs.seen', all);
-    done.replaceChildren(el('p', 'lead', 'Remembered on this phone. Compare the Ledger screen with this page before approving.'));
+    done.replaceChildren(el('p', 'lead', `Remembered on this phone. Now match the ${isSign ? 'hashes' : 'hash'} below on the Ledger before approving.`));
   });
-  done.append(btn); out.append(done);
+  done.append(btn); out.append(done, ...toSign);
+  const again = el('section', 'confirm'); const fresh = el('button', 'quiet', 'Start a new transaction'); fresh.type = 'button';
+  fresh.addEventListener('click', () => { $('paste').value = ''; scrollTo(0, 0); startCamera(); });
+  again.append(fresh); out.append(again);
   status(!online() ? 'Read. Working offline: only built-in function names.' : lookups ? 'Read. Names and token details are being looked up from this phone.' : 'Read and decoded on this phone.', 'good');
   out.scrollIntoView({ behavior: 'smooth', block: 'start' });
   if (!lookups) { await nonceRead; return; }
