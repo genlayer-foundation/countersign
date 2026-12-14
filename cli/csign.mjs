@@ -19,7 +19,7 @@ const CHAINS = {
   base: { id: 8453, rpc: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'base' },
   bnb: { id: 56, rpc: ['https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com'], maxFee: '1gwei', tip: '0.05gwei', safe: 'bnb' },
   xlayer: { id: 196, rpc: ['https://rpc.xlayer.tech'], maxFee: '5gwei', tip: '0.1gwei', safe: null },
-  genlayer: { id: 42424242, rpc: ['https://rpc.chain.genlayer.com'], maxFee: '1gwei', tip: '0.01gwei', safe: 'getherium-testnet' },
+  genlayer: { id: 42424242, rpc: ['https://rpc.chain.genlayer.com'], maxFee: '1gwei', tip: '0.01gwei', safe: 'genlayer' },
 };
 const Z = '0x0000000000000000000000000000000000000000';
 const MSCO = ['0x9641d764fc13c8B624c04430C7356C1C7C8102e2', '0xA83c336B20401Af773B6219BA5027174338D1836'].map((a) => a.toLowerCase());
