@@ -57,4 +57,7 @@ copyFileSync(join(here, 'src/root-sw.js'), join(dist, 'sw.js'));
 
 console.log(`web/dist/verify/index.html  ${(html.length / 1024).toFixed(0)} KB  sha256 ${hash}`);
 console.log(`web/ipfs-address.txt        ${ipfs.cid}`);
+// One IPFS block holds 262,144 bytes. A larger page is split into several, and that path of web/ipfs.mjs has not
+// been compared with what the pinning service produces.
+if (Buffer.byteLength(html) > 262144) console.warn(`WARNING: the verifier is ${Buffer.byteLength(html)} bytes, over one IPFS block (262144). Check the pinned address against web/ipfs-address.txt before publishing it.`);
 console.log(`web/dist/index.html         ${(landing.length / 1024).toFixed(0)} KB  landing page`);

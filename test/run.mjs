@@ -252,6 +252,53 @@ if (dir) {
   const dist = new URL('../web/dist/verify/index.html', import.meta.url), pub = new URL('../web/page-hash.txt', import.meta.url);
   if (existsSync(dist)) ok(createHash('sha256').update(readFileSync(dist)).digest('hex') === readFileSync(pub, 'utf8').trim(), 'web/page-hash.txt equals the hash of the built page');
 }
+// Lookups from the phone. A batch names many contracts; a source that does not cover the chain, refuses, or
+// never answers must be asked once for the whole transaction, not once per contract.
+{
+  console.log('lookups: a source that cannot help is asked once per transaction');
+  const { encodeFunctionData, parseAbiItem } = await import('viem');
+  const targets = [1, 2, 3].map((i) => getAddress('0x' + String(i).repeat(40)));
+  const call = '0x09cc5551' + '20'.padStart(64, '0') + '0'.repeat(64); // topUp("")
+  const packed = '0x' + targets.map((t) => '00' + t.slice(2) + '0'.repeat(64) + ((call.length - 2) / 2).toString(16).padStart(64, '0') + call.slice(2)).join('');
+  const batch = encodeFunctionData({ abi: [parseAbiItem('function multiSend(bytes transactions)')], args: [packed] });
+  const answer = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
+  const sig = answer(200, { result: { function: { '0x09cc5551': [{ name: 'topUp(string)', filtered: false }] } } });
+  const fake = (sourcify, blockscout) => { const seen = { sourcify: 0, blockscout: 0, openchain: 0, signals: 0 };
+    const f = async (url, o) => { if (o?.signal instanceof AbortSignal) seen.signals++;
+      if (url.includes('sourcify.dev')) { seen.sourcify++; return sourcify(); }
+      if (url.includes('blockscout')) { seen.blockscout++; return blockscout(); }
+      seen.openchain++; return sig; };
+    return { f, seen }; };
+  const kids = (t) => t.children;
+  {
+    const { f, seen } = fake(() => answer(400, { customCode: 'unsupported_chain' })); const src = C.onlineSources(f);
+    const t = await C.decodeCall(42424242, '0xA83c336B20401Af773B6219BA5027174338D1836', batch, src);
+    ok(seen.sourcify === 1 && seen.openchain === 1, `a chain Sourcify does not cover: ${seen.sourcify} request to Sourcify and ${seen.openchain} to the signature database for ${targets.length} contracts`);
+    ok(kids(t).length === 3 && kids(t).every((k) => k.name === 'topUp' && /guess by selector/.test(k.source) && !k.notes.length) && src.stopped().length === 0, 'every call is still named, as a guess by selector, and nothing is reported as failed');
+    ok(seen.signals === 2, 'every lookup carries a time limit');
+  }
+  {
+    const { f, seen } = fake(() => answer(429, null), () => answer(404, null)); const src = C.onlineSources(f);
+    const t = await C.decodeCall(1, '0xA83c336B20401Af773B6219BA5027174338D1836', batch, src);
+    ok(seen.sourcify === 1 && seen.blockscout === 3, `Sourcify refusing: asked ${seen.sourcify} time, Blockscout still asked for each of the ${seen.blockscout} contracts`);
+    ok(kids(t).filter((k) => k.notes.some((n) => /Sourcify is refusing/.test(n))).length === 1 && src.stopped().some((x) => x.name === 'Sourcify'), 'the refusal is noted once and reported for the page');
+  }
+  {
+    const { f, seen } = fake(() => { throw Object.assign(new Error('timed out'), { name: 'TimeoutError' }); }); const src = C.onlineSources(f);
+    const t = await C.decodeCall(42424242, '0xA83c336B20401Af773B6219BA5027174338D1836', batch, src);
+    ok(seen.sourcify === 1 && kids(t).every((k) => k.name === 'topUp') && /no answer in/.test(src.stopped()[0]?.why || ''), 'a source that never answers is given up after one wait');
+  }
+  {
+    const abi = [{ type: 'function', name: 'topUp', inputs: [{ name: 'memo', type: 'string' }], outputs: [], stateMutability: 'payable' }];
+    const kept = new Map([[`abi:1:${targets[1].toLowerCase()}`, null], [`abi:1:${targets[2].toLowerCase()}`, abi]]); // what earlier verifiers saved
+    let n = 0; const { f } = fake(() => answer(404, null), () => (++n === 1 ? answer(200, { abi }) : answer(404, null)));
+    await C.decodeCall(1, '0xA83c336B20401Af773B6219BA5027174338D1836', batch, C.onlineSources(f, kept));
+    const first = kept.get(`abi:1:${targets[0].toLowerCase()}`);
+    ok(first?.from === 'Blockscout' && Array.isArray(first.abi) && kept.get(`abi:1:${targets[1].toLowerCase()}`) === null, 'a found ABI is kept with where it came from; "not verified" is not kept, so a contract verified later is found');
+    const again = await C.onlineSources(async () => { throw new Error('no network'); }, kept).abiFor(1, targets[0]);
+    ok(again?.from === 'Blockscout' && again[0].name === 'topUp', 'the kept ABI is used without the network and still says Blockscout');
+  }
+}
 {
   console.log('IPFS address of the verifier folder');
   const { packFolder, cidText } = await import('../web/ipfs.mjs');

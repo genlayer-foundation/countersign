@@ -3,10 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'">
 <title>Countersign</title>
 <meta name="description" content="A command-line tool for signing with a hardware wallet: stage a transaction in the terminal, read what it does on your phone, match the hash on the device.">
 <link rel="icon" href="verify/icon-180.png">
+<!-- Added to a home screen from here, the icon opens the verifier: the manifest's start address is verify/. -->
+<link rel="manifest" href="verify/manifest.webmanifest">
+<link rel="apple-touch-icon" href="verify/icon-180.png">
 <meta name="theme-color" content="#f2f4f3" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f1513" media="(prefers-color-scheme: dark)">
 <style>
