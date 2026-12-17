@@ -182,18 +182,31 @@ export function qrText(text, quiet = 3, version) {
   const dark = (x, y) => x >= 0 && y >= 0 && x < n && y < n && d[y * n + x];
   const lines = [];
   for (let y = -quiet; y < n + quiet; y += 2) {
-    let line = '\x1b[47m\x1b[30m';
+    // Exact white and black from the fixed 256-colour table: a terminal theme can repaint the basic 16 colours
+    // (one showed grey on near-black), but not these.
+    let line = '\x1b[48;5;231m\x1b[38;5;16m';
     for (let x = -quiet; x < n + quiet; x++) { const a = dark(x, y), b = dark(x, y + 1); line += a && b ? '█' : a ? '▀' : b ? '▄' : ' '; }
     lines.push(line + '\x1b[0m');
   }
   return lines.join('\n');
 }
+// Without --chunk, the largest frame whose code fits the window as it is at the start (two lines stay for the
+// footer). The frames are fixed from then on: changing their count mid-scan would confuse the phone.
+const CHUNKS = [360, 300, 240, 200, 160, 130, 100, 80];
+const atChunk = (rec, c) => { const fr = frames(rec, c); return { fr, version: qrVersion(fr) }; };
+export function fitFrames(rec, cols, rows) {
+  let f;
+  for (const c of CHUNKS) { f = atChunk(rec, c); const side = 17 + 4 * f.version + 6; if (Math.ceil(side / 2) + 2 <= rows && side <= cols) break; }
+  return f;
+}
 // Animated QR. start() returns a stop function. Line wrap is off while it runs and every line is cleared to its
 // end, so a footer longer than the window cannot wrap, scroll the screen and pile up.
 function animate(rec, o, footer) {
-  const fr = frames(rec, Number(o.chunk || 360)); const ms = Number(o.ms || 220); let i = 0;
-  const version = qrVersion(fr); const codes = fr.map((t) => qrText(t, 3, version).split('\n'));
-  const out = process.stdout; out.write('\x1b[?25l\x1b[?7l\x1b[2J');
+  const ms = Number(o.ms || 220); let i = 0;
+  const out = process.stdout;
+  const { fr, version } = o.chunk ? atChunk(rec, Number(o.chunk)) : out.rows ? fitFrames(rec, out.columns || 80, out.rows) : atChunk(rec, 360);
+  const codes = fr.map((t) => qrText(t, 3, version).split('\n'));
+  out.write('\x1b[?25l\x1b[?7l\x1b[2J');
   const draw = () => {
     const cols = out.columns || 80; const rows = out.rows || 24;
     const qr = codes[i]; const fits = qr.length + 2 <= rows;
@@ -364,7 +377,8 @@ csign stage tx --chain <c> --from <addr> --create (--code-file <artifact.json|he
 csign stage safe-exec --chain <c> --from <addr> [--path ..] <safeTxHash>     execute a fully signed Safe transaction
 csign stage safe-sign --signer <owner> [--path ..] <request-payload.json>    sign a Safe transaction as an owner
 csign send --chain <c> --from <addr> --to <addr> [..as stage tx..]            stage and sign in one command, for a person at a terminal (not for agents)
-csign show <id> [--frames] [--chunk 360] [--ms 220]                          only the QR (or the frames as text), nothing signed
+csign show <id> [--frames] [--chunk n] [--ms 220]                            only the QR (or the frames as text), nothing signed;
+                                                                            the code is sized to fit the window unless --chunk is given
 csign sign <id> [--no-publish] [--no-show]                                   one flow: QR on screen while the Ledger waits; signs, checks the result, publishes
 csign publish <id>
 csign list
