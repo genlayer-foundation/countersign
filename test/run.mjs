@@ -746,6 +746,10 @@ if (dir) {
   ok(JSON.stringify(T.signTypedDataHashArgs(P0, '0x' + '11'.repeat(32), null)) === JSON.stringify(['-j', 'ethereum', 'sign-typed-data-hash', '-n', P0, '--', '0x' + '11'.repeat(32), '']), 'sign-typed-data-hash command; no message hash is an empty argument');
   ok(JSON.stringify(T.signMessageArgs(P0, '-hello')) === JSON.stringify(['-j', 'ethereum', 'sign-message', '-n', P0, '--', '-hello']), 'sign-message: the text comes after --, so it is never read as an option');
   ok(T.helperArgs('0x' + 'cd'.repeat(32), ['x'])[3] === 'cd'.repeat(32), 'message-hash helper gets the hash without 0x');
+  { const { maxFeePerGas, maxPriorityFeePerGas, ...rest } = b0; const legacy = { ...rest, type: 0, gasPrice: '100000000' };
+    ok(JSON.stringify(T.signTxArgs(legacy, P0)) === JSON.stringify(['-j', 'ethereum', '-a', 'sign-tx', '-c', '8453', '-n', P0, '-i', '0', '-g', '21000', '-G', '100000000', '--', to, '1']), 'sign-tx, legacy: gas price, no -e 2 and no EIP-1559 fees');
+    const refuses = (b) => { try { T.signTxArgs(b, P0); return false; } catch { return true; } };
+    ok(refuses({ ...b0, type: 4 }) && refuses({ ...legacy, type: 1, accessList: [] }) && refuses({ ...b0, accessList: [{ address: to, storageKeys: [] }] }) && refuses({ ...legacy, gasPrice: undefined }), 'sign-tx: set-code, access-list and incomplete legacy transactions are refused'); }
   // Recorded output shapes.
   const raw = '0x02f86d' + 'ab'.repeat(100);
   ok(T.parseSignedTx(JSON.stringify(`Signed raw transaction:\n${raw}`)) === raw && T.parseSignedTx(`Please confirm action on your Trezor device.\nSigned raw transaction:\n${raw.toUpperCase().replace('0X', '0x')}\n`) === raw, 'signed transaction read from JSON and from plain output');
@@ -787,7 +791,7 @@ if (a.includes('get-session')) out('c2Vzc2lvbg==');
 else if (a.includes('get-features')) out({ internal_model: e.FAKE_MODEL || 'T3W1', major_version: 2, minor_version: 13, patch_version: 2 });
 else if (a.includes('get-address')) out(e.FAKE_ADDRESS);
 else if (a.includes('sign-tx')) { console.error('Please confirm action on your Trezor device.'); out('Signed raw transaction:\\n' + e.FAKE_SIGNED); }
-else if (a.some((x) => x.startsWith('sign-typed-data'))) out({ address: e.FAKE_ADDRESS, signature: e.FAKE_SIG });
+else if (a.some((x) => x.startsWith('sign-typed-data')) || a.includes('sign-message')) out({ address: e.FAKE_ADDRESS, signature: e.FAKE_SIG });
 else process.exit(2);
 `);
   for (const d of [bin, bare]) {
@@ -843,6 +847,56 @@ else process.exit(2);
     const r = spawnSync(process.execPath, [csign, 'sign', recA().id, '--trezor', '--no-publish'], { encoding: 'utf8', env: { ...process.env, PATH: `${bare}:/usr/bin:/bin`, COUNTERSIGN_HOME: home, FAKE_LOG: log } });
     ok(/trezorctl is not installed/.test(r.stdout) && /cast wallet sign --trezor/.test(readFileSync(log, 'utf8')) && r.status === 1, 'without trezorctl: a plain note, then cast');
   }
+  // Typed data, a Safe message and a message: staged offline by csign itself, signed through the stand-in.
+  {
+    const cs = (...a) => spawnSync(process.execPath, [csign, ...a], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COUNTERSIGN_HOME: home, FAKE_LOG: log } });
+    const staged = (r) => { const id = /staged ([0-9a-f]{12})/.exec(r.stdout)?.[1]; return id ? JSON.parse(readFileSync(join(home, 'bundles', id + '.json'), 'utf8')) : null; };
+    const sigOver = (h) => sign({ hash: h, privateKey: keyA, to: 'hex' });
+    const tfile = join(work, 'typed.json');
+    writeFileSync(tfile, JSON.stringify({ types: { EIP712Domain: [{ name: 'name', type: 'string' }, { name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' }], Note: [{ name: 'text', type: 'string' }, { name: 'amount', type: 'uint256' }] },
+      primaryType: 'Note', domain: { name: 'Example', chainId: 8453, verifyingContract: safe }, message: { text: 'hello', amount: 5 } }));
+    const tr = staged(cs('stage', 'typed-data', '--signer', A.address, '--trezor', tfile));
+    if (!tr) ok(false, 'typed data could not be staged for the Trezor checks');
+    else {
+      const th = C.typedHashes(tr.bundle.typed);
+      let r = run(tr, { FAKE_ADDRESS: A.address, FAKE_SIG: await sigOver(tr.hash) });
+      const c = r.calls.find((x) => x.a?.includes('sign-typed-data'));
+      ok(r.status === 0 && r.kept && c?.a.slice(0, 5).join(' ') === `-j ethereum sign-typed-data -n ${P0}` && /domain fields/.test(r.stdout), 'typed data: trezorctl sign-typed-data with the staged file; the signature is checked and kept');
+      r = run(tr, { FAKE_ADDRESS: A.address, FAKE_SIG: await sigOver(tr.hash), FAKE_MODEL: 'T1B1' });
+      const h = r.calls.find((x) => x.a?.includes('sign-typed-data-hash'));
+      ok(r.status === 0 && r.kept && h && h.a.at(-2) === th.domainHash && h.a.at(-1) === th.messageHash, 'typed data on a Model One: signed by the domain and message hashes the phone shows');
+      r = run(tr, { FAKE_ADDRESS: A.address, FAKE_SIG: await sign({ hash: tr.hash, privateKey: keyB, to: 'hex' }) });
+      ok(r.status === 1 && !r.kept && /not from the signer/.test(r.stderr), 'typed data: a signature from another key is refused and not kept');
+    }
+    // A Safe message: the SafeMessage around the inner hash, built as stage builds it (stage itself asks the Safe on chain).
+    const TD = await import('../cli/typed.mjs'); const inner = TD.eip191Hash('0x' + Buffer.from('I agree', 'utf8').toString('hex'));
+    const outer = TD.safeMessageTyped(8453, safe, inner); const oh = TD.typedHashes(outer);
+    const sm = { id: oh.digest.slice(2, 14), hash: oh.digest, bundle: { v: 1, kind: 'safe-message', chainId: 8453, safe, signer: A.address, message: '0x' + Buffer.from('I agree', 'utf8').toString('hex') }, local: { chain: 'base', wallet: {} } };
+    {
+      const r = run(sm, { FAKE_ADDRESS: A.address, FAKE_SIG: await sigOver(oh.digest), FAKE_MODEL: 'T1B1' });
+      const h = r.calls.find((x) => x.a?.includes('sign-typed-data-hash'));
+      ok(r.status === 0 && r.kept && h && h.a.at(-2) === oh.domainHash && h.a.at(-1) === oh.messageHash && C.typedHashes(outer).digest === oh.digest, 'Safe message: the Trezor signs the SafeMessage; on a Model One by its two hashes');
+    }
+    const mr = staged(cs('stage', 'message', '--signer', A.address, '--trezor', '--text', 'Sign in to example.org'));
+    if (!mr) ok(false, 'a message could not be staged for the Trezor checks');
+    else {
+      const r = run(mr, { FAKE_ADDRESS: A.address, FAKE_SIG: await sigOver(mr.hash) });
+      const c = r.calls.find((x) => x.a?.includes('sign-message'));
+      ok(r.status === 0 && r.kept && c && c.a.at(-1) === 'Sign in to example.org' && c.a.at(-2) === '--' && /the message text/.test(r.stdout), 'message: trezorctl sign-message with the text; the signature is checked and kept');
+    }
+    const br = staged(cs('stage', 'message', '--signer', A.address, '--trezor', '--hex', '0xff00fe'));
+    if (br) {
+      const r = run(br, { FAKE_ADDRESS: A.address, FAKE_SIG: sA });
+      ok(r.status === 1 && !r.kept && /only as text/.test(r.stderr) && !r.calls.some((x) => x.a && x.a[0] !== '--version'), 'message bytes that are not text: refused before the Trezor is asked');
+    } else ok(false, 'bytes could not be staged as a message');
+  }
+  // A set-code transaction: refused on a Trezor before anything is read or asked.
+  {
+    const acct = privateKeyToAccount(generatePrivateKey());
+    const b = { v: 1, kind: 'tx', type: 4, chainId: 8453, from: acct.address, ...b0, authorizationList: [{ chainId: '8453', address: to, nonce: '1', yParity: 0, r: '0x' + '11'.repeat(32), s: '0x' + '22'.repeat(32) }] };
+    const r = run({ id: 'c0de00000004', hash: '0x' + '00'.repeat(32), bundle: b, local: { chain: 'base', wallet: {} } }, { FAKE_ADDRESS: acct.address });
+    ok(r.status === 1 && !r.kept && /cannot be signed on a Trezor/.test(r.stderr) && !r.calls.length, 'set-code transaction: refused on a Trezor, with no device call');
+  }
   // A transaction: the nonce is read from Base (a fresh key has nonce 0), the rest is offline.
   {
     const key = generatePrivateKey(), acct = privateKeyToAccount(key);
@@ -859,6 +913,14 @@ else process.exit(2);
       ok(r.status === 1 && !r.kept && /differs from the staged one/.test(r.stderr), 'a signed transaction that differs from the staged one is refused and not kept');
       r = run(txRec(), { FAKE_ADDRESS: acct.address, FAKE_SIGNED: await privateKeyToAccount(generatePrivateKey()).signTransaction(fields) });
       ok(r.status === 1 && !r.kept && /differs from the staged one/.test(r.stderr), 'a transaction signed by another key is refused and not kept');
+      // Legacy (type 0): gas price instead of the EIP-1559 fees; the result must carry the chain id (EIP-155).
+      const { maxFeePerGas, maxPriorityFeePerGas, ...rest } = b; const lb = { ...rest, type: 0, gasPrice: '100000000' };
+      const lrec = () => ({ ...txRec(), bundle: lb });
+      r = run(lrec(), { FAKE_ADDRESS: acct.address, FAKE_SIGNED: await acct.signTransaction({ type: 'legacy', chainId: 8453, nonce: 0, to, value: 1n, gas: 21000n, gasPrice: 100000000n }) });
+      const lc2 = r.calls.find((x) => x.a?.includes('sign-tx'));
+      ok(r.status === 0 && r.kept && lc2 && lc2.a.includes('-G') && !lc2.a.includes('-e'), 'legacy transaction: sign-tx with the gas price; the result equals the staged transaction and is kept');
+      r = run(lrec(), { FAKE_ADDRESS: acct.address, FAKE_SIGNED: await acct.signTransaction({ type: 'legacy', nonce: 0, to, value: 1n, gas: 21000n, gasPrice: 100000000n }) });
+      ok(r.status === 1 && !r.kept && /differs from the staged one/.test(r.stderr), 'a legacy transaction signed without the chain id is refused and not kept');
     }
   }
 }

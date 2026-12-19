@@ -5,7 +5,7 @@
 // Nothing that comes back is trusted: the caller checks a signed transaction field by field against the staged one,
 // and a signature against the expected signer and hash, before anything is kept or published.
 //
-// One function per operation: signTx, signTypedData (a typed-data file), signTypedDataHash (domain and message
+// One function per operation: signTx (legacy or EIP-1559), signTypedData (a typed-data file), signTypedDataHash (domain and message
 // hashes, Model One only), signMessage (personal_sign). Each takes a context from prepare(): the session, the model
 // and the start() of the QR animation that runs while the device waits.
 import { spawn, spawnSync } from 'node:child_process';
@@ -49,9 +49,14 @@ export const SUITE = 'Trezor Suite is open, and it holds the Trezor while it run
 // -j: answers come back as JSON. -a (on the ethereum group): fetch Trezor's signed definitions of the network and
 // token from data.trezor.io. Every fee field is given, so trezorctl asks no node for anything.
 export function signTxArgs(b, path, { definitions = true } = {}) {
-  if (!/^\d+$/.test(String(b.chainId)) || ![b.nonce, b.gasLimit, b.maxFeePerGas, b.maxPriorityFeePerGas, b.value].every((x) => /^\d+$/.test(String(x)))) throw new Error('transaction fields must be whole numbers');
-  return ['-j', 'ethereum', ...(definitions ? ['-a'] : []), 'sign-tx', '-c', String(b.chainId), '-n', path, '-e', '2', '-i', String(b.nonce), '-g', String(b.gasLimit),
-    '--max-gas-fee', String(b.maxFeePerGas), '--max-priority-fee', String(b.maxPriorityFeePerGas), ...(b.data && b.data !== '0x' ? ['-d', b.data] : []), '--', b.to ?? '', String(b.value)];
+  const ty = b.type ?? 2;
+  if (ty !== 0 && ty !== 2) throw new Error(`trezorctl signs legacy (type 0) and EIP-1559 (type 2) transactions, not type ${ty}`);
+  if ((b.accessList || []).length) throw new Error('an access list is not passed to trezorctl here');
+  const fees = ty === 0 ? [b.gasPrice] : [b.maxFeePerGas, b.maxPriorityFeePerGas];
+  if (!/^\d+$/.test(String(b.chainId)) || ![b.nonce, b.gasLimit, ...fees, b.value].every((x) => /^\d+$/.test(String(x)))) throw new Error('transaction fields must be whole numbers');
+  // Without -e 2 trezorctl signs a legacy transaction, with the chain id in the signature (EIP-155).
+  return ['-j', 'ethereum', ...(definitions ? ['-a'] : []), 'sign-tx', '-c', String(b.chainId), '-n', path, ...(ty === 0 ? [] : ['-e', '2']), '-i', String(b.nonce), '-g', String(b.gasLimit),
+    ...(ty === 0 ? ['-G', String(b.gasPrice)] : ['--max-gas-fee', String(b.maxFeePerGas), '--max-priority-fee', String(b.maxPriorityFeePerGas)]), ...(b.data && b.data !== '0x' ? ['-d', b.data] : []), '--', b.to ?? '', String(b.value)];
 }
 export const signTypedDataArgs = (path, file) => ['-j', 'ethereum', 'sign-typed-data', '-n', path, file];
 export const signTypedDataHashArgs = (path, domainHash, messageHash) => ['-j', 'ethereum', 'sign-typed-data-hash', '-n', path, '--', domainHash, messageHash || ''];
@@ -219,6 +224,9 @@ export function txNote(b, model) {
   if (b.to === null) return `${on} a new contract, with the code as data. ` + (model.dataDigest ? 'Choose "View data and hash": the digest at the end must equal the phone\'s.' : 'It pages the code in hex; compare it with the phone.');
   if (TOKEN_CALLS.includes(b.data.slice(0, 10)) && b.data.length === 138) return `${on} a token ${b.data.startsWith('0xa9059cbb') ? 'transfer: token, amount and recipient' : 'approval: token, spender and amount'}, when Trezor knows the token; for one it does not, it warns and shows the token contract address and the amount in its smallest unit. Compare with the phone.`;
   return `${on} a contract call to ${b.to}. ` + (model.dataDigest ? 'Choose "View data and hash": the digest at the end must equal the phone\'s. If it shows none, reject.' : 'It pages the data in hex and shows no hash; compare the data with the phone.');
+}
+export function messageNote(model) {
+  return `On the Trezor ${model.name}${model.firmware ? ` (firmware ${model.firmware})` : ''}: the message text, and no hash. Compare the text with the phone.`;
 }
 export function typedNote(model, { messageHash, hashOnly } = {}) {
   const on = `On the Trezor ${model.name}${model.firmware ? ` (firmware ${model.firmware})` : ''}:`;

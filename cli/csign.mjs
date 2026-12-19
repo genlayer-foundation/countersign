@@ -182,7 +182,7 @@ function cmdStage(o, next = true) {
     if (o.create && c.noCreate) stop(`--create is not handled on ${c.key}: the chain gives a new contract its address in its own way`);
     if (o.auth && o.create) stop('a set-code (type 4) transaction cannot create a contract');
     const auth = o.auth ? String(o.auth).split(',').map((a) => (authFields(a), a)) : undefined; // checked before any node is asked
-    if (auth && !['trezor', 'account', 'keystore', 'aws', 'gcp', 'turnkey', 'interactive'].some((k) => o[k])) console.log("   note: a Ledger cannot sign a set-code transaction (Ethereum app 1.24.0, standard build): give another signer at `csign sign`.");
+    if (auth && !['account', 'keystore', 'aws', 'gcp', 'turnkey', 'interactive'].some((k) => o[k])) console.log("   note: neither a Ledger (Ethereum app 1.24.0, standard build) nor a Trezor (trezorctl) signs a set-code transaction: give another signer at `csign sign`.");
     const to = o.create ? null : checksummed(o.to, '--to (or --create to deploy a contract)');
     let data = o.data || '0x';
     if (o.create) {
@@ -495,7 +495,7 @@ async function onlyLedgerWith(addr, w) {
   const all = await L.devices(); for (const x of all) if (!x.error) await x.close();
   if (all.length > 1) stop('more than one Ledger is connected. Leave only the one that holds ' + addr + ' plugged in: the signing program cannot choose between them.');
 }
-// Signatures that are not transactions (typed data, a message, a Safe message): signed through cast, checked against
+// Signatures that are not transactions (typed data, a message, a Safe message): signed through cast or trezorctl, checked against
 // this machine's own hash, written to a file. A Safe message then goes to Safe's service; the others go nowhere.
 const messageBytes = (o) => {
   const given = ['text', 'file', 'hex'].filter((k) => o[k] !== undefined);
@@ -514,9 +514,21 @@ async function signTyped(rec, o, w) {
   const tmp = mkdtempSync(join(tmpdir(), 'csign-')); const tf = join(tmp, 'typed.json'); if (outer) writeFileSync(tf, JSON.stringify(outer));
   try {
     await onlyLedgerWith(b.signer, w);
-    const r = await runWithQr(rec, o, ['wallet', 'sign', ...w.args, ...(outer ? ['--data', '--from-file', tf] : [b.message])], w);
-    if (r.status !== 0) stop('not signed' + (r.stderr.trim() ? ':\n' + r.stderr.trim().split('\n').slice(-4).join('\n') : ''));
-    const sig = r.stdout.trim();
+    // A Trezor through trezorctl: typed data with the message hash for the device to show (by the two hashes on a
+    // Model One); a message only as text, since trezorctl takes text and would change other bytes.
+    let sig = null;
+    if (w.kind === 'trezor' && !o['via-cast']) {
+      if (!outer && TZ.messageText(b.message) === null) stop('a Trezor signs a message through trezorctl only as text, and these bytes are not plain UTF-8 text that trezorctl would pass on unchanged. Nothing was signed. Use another signer, or --via-cast (older Trezors only).');
+      const h = outer ? T.typedHashes(outer) : null;
+      const r = await signOnTrezor(rec, o, w, b.signer, (m) => (outer ? TZ.typedNote(m, { messageHash: !!TZ.pythonOf(TZ.which()) }) : TZ.messageNote(m)),
+        (ctx) => (outer ? TZ.signTypedData(tf, ctx, { domainHash: h.domainHash, messageHash: h.messageHash }) : TZ.signMessage(b.message, ctx)));
+      sig = r?.signature ?? null;
+    }
+    if (sig === null) {
+      const r = await runWithQr(rec, o, ['wallet', 'sign', ...w.args, ...(outer ? ['--data', '--from-file', tf] : [b.message])], w);
+      if (r.status !== 0) stop('not signed' + (r.stderr.trim() ? ':\n' + r.stderr.trim().split('\n').slice(-4).join('\n') : ''));
+      sig = r.stdout.trim();
+    }
     try { cast('wallet', 'verify', '--address', b.signer, '--no-hash', rec.hash, sig); } catch { stop('the signature is not from the signer over the staged hash. Not kept.'); }
     writeFileSync(out, sig + '\n'); rec.signed = sig; rec.local.signatureFile = out; save(rec);
     console.log(`   signed; the signature is from ${b.signer} over the staged hash\n${sig}\n   written to ${out}.${safe ? '' : ' csign posts it nowhere: send it where it is needed.'}`);
@@ -559,9 +571,11 @@ async function cmdSign(o) {
   const c = chainOfRec(rec); const rpc = c.rpc[0];
   if (rec.signed && !o.force) stop(rec.published ? 'already signed and published' : 'already signed; use `csign publish`');
   if (b.kind === 'tx') {
-    if (cast('nonce', '--rpc-url', rpc, b.from) !== b.nonce) stop('the account nonce has moved since staging; stage again');
-    // Ledger's Ethereum app leaves set-code transactions out of its standard build (1.24.0), so it would refuse one.
+    // Neither hardware wallet signs a set-code transaction here: Ledger's Ethereum app leaves EIP-7702 out of its
+    // standard build (1.24.0), and trezorctl and Trezor's library sign legacy and EIP-1559 transactions only.
     if (b.type === 4 && w.kind === 'ledger') stop("a set-code (EIP-7702) transaction cannot be signed on a Ledger: the standard build of Ledger's Ethereum app (1.24.0) leaves EIP-7702 out. Use another signer (see \`csign\` help); the phone is then a reading aid, not a check against this computer.");
+    if (b.type === 4 && w.kind === 'trezor') stop("a set-code (EIP-7702) transaction cannot be signed on a Trezor: trezorctl and Trezor's library sign only legacy and EIP-1559 transactions (trezorctl can sign an EIP-7702 authorization, not the transaction that carries one). Use another signer (see \`csign\` help); the phone is then a reading aid, not a check against this computer.");
+    if (cast('nonce', '--rpc-url', rpc, b.from) !== b.nonce) stop('the account nonce has moved since staging; stage again');
     let signed = w.kind === 'ledger' && !o['via-cast'] ? await signOnLedger(rec, o, w)
       : w.kind === 'trezor' && !o['via-cast'] ? await signOnTrezor(rec, o, w, b.from, (m) => TZ.txNote(b, m), (ctx) => TZ.signTx(b, ctx)) : null;
     if (signed === null) {
@@ -677,7 +691,7 @@ chains: ${Object.keys(CHAINS).join(', ')}
 fees, at stage: --max-fee 2gwei --tip 0.1gwei (defaults per chain; from the node for a chain given by id). --gas-limit n
    --legacy [--gas-price 1gwei]   a legacy (type 0, EIP-155) transaction, for chains or wallets that need one
    --auth <signed authorization>[,..]   a set-code (EIP-7702, type 4) transaction carrying authorizations signed beforehand
-      (cast wallet sign-auth). Ledger's Ethereum app cannot sign these in its standard build; another signer must.
+      (cast wallet sign-auth). Neither a Ledger (standard build of its Ethereum app) nor a Trezor signs these; another signer must.
 
 With a Ledger, a transaction is sent to the device directly over USB, with Ledger's signed description of the token
 when it is a transfer or approval of a listed token, so the device shows token, amount and recipient. --via-cast signs through cast instead.
