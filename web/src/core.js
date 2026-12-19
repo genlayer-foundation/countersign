@@ -58,12 +58,14 @@ function need(cond, msg) { if (!cond) throw new Error('bundle: ' + msg); }
 export function validateBundle(b) {
   need(b && typeof b === 'object', 'not an object');
   need(b.v === 1, 'unknown version');
-  need(Number.isSafeInteger(b.chainId) && b.chainId > 0, 'chainId');
   const allowed = { tx: ['v', 'kind', 'chainId', 'from', 'to', 'value', 'data', 'nonce', 'gasLimit', 'maxFeePerGas', 'maxPriorityFeePerGas'],
-    'safe-sign': ['v', 'kind', 'chainId', 'safe', 'signer', 'safeTx'] }[b.kind];
+    'safe-sign': ['v', 'kind', 'chainId', 'safe', 'signer', 'safeTx'], 'typed-data': ['v', 'kind', 'signer', 'typed'] }[b.kind];
   need(allowed, 'unknown kind');
   // Unknown fields are refused, so no free text can ride along with the transaction.
   for (const k of Object.keys(b)) need(allowed.includes(k), 'unexpected field ' + k);
+  // Typed data names its chain inside its domain, if at all.
+  if (b.kind === 'typed-data') { need(ADDR.test(b.signer), 'signer'); validateTyped(b.typed); return b; }
+  need(Number.isSafeInteger(b.chainId) && b.chainId > 0, 'chainId');
   if (b.kind === 'tx') {
     // to === null is a contract creation: no recipient, the data is the code to deploy.
     need(ADDR.test(b.from) && (b.to === null || ADDR.test(b.to)), 'from/to');
@@ -96,6 +98,7 @@ export const createdAddress = (from, nonce) => getAddress('0x' + keccak(rlp([hex
 // the Solidity compiler's end marker (…64736f6c6343 <version> 0033), which is where constructor arguments sit.
 // args is null when no marker is found or what follows is not whole 32-byte values.
 export const addressOf = (word) => getAddress('0x' + word.slice(24)); // low 20 bytes of a 32-byte value
+export const checksum = (a) => getAddress(a);
 export function creationInfo(data) {
   const h = strip(data).toLowerCase(); const info = { size: h.length / 2, codeHash: keccak(data), args: null };
   const m = [...h.matchAll(/64736f6c6343[0-9a-f]{6}0033/g)].pop();
@@ -111,6 +114,100 @@ export function safeHashes(chainId, safe, s) {
   const safeTxHash = keccak('0x1901' + strip(domainHash) + strip(messageHash));
   return { domainHash, messageHash, safeTxHash };
 }
+// ---------- EIP-712 typed data ----------
+// The bundle carries {types, primaryType, domain, message} in the one form the staging side writes: numbers as
+// decimal strings, bytes as hex. Anything else, and any type, field or value the hash does not use, is refused.
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k); // so a type named "constructor" finds nothing inherited
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const NAME = /^[A-Za-z_$][\w$]*$/;
+export const DOMAIN_FIELDS = [['name', 'string'], ['version', 'string'], ['chainId', 'uint256'], ['verifyingContract', 'address'], ['salt', 'bytes32']];
+// For an atomic type: its size (bytesN, uintN, intN) or 0; for a struct name: -1. Throws on a near miss such as uint7.
+function atomSize(t) {
+  if (['bool', 'address', 'string', 'bytes'].includes(t)) return 0;
+  const m = /^(bytes|u?int)(\d*)$/.exec(t); if (!m) return -1;
+  const n = +m[2]; const ok = m[2] === String(n) && (m[1] === 'bytes' ? n >= 1 && n <= 32 : n >= 8 && n <= 256 && n % 8 === 0);
+  need(ok, `typed data: ${t} is not a type`); return n;
+}
+const arrayOf = (t) => /^(.*)\[([1-9]\d*)?\]$/.exec(t);
+const baseType = (t) => t.replace(/(\[\d*\])+$/, '');
+function typeDeps(name, types, acc = new Set()) {
+  if (!acc.has(name)) { acc.add(name); for (const f of types[name]) { const b = baseType(f.type); if (atomSize(b) < 0) typeDeps(b, types, acc); } }
+  return acc;
+}
+export function validateTyped(t) {
+  need(isObj(t) && Object.keys(t).length === 4 && ['types', 'primaryType', 'domain', 'message'].every((k) => own(t, k)), 'typed data: exactly types, primaryType, domain, message');
+  const { types } = t; need(isObj(types) && own(types, 'EIP712Domain'), 'typed data: types with EIP712Domain');
+  for (const [name, fs] of Object.entries(types)) {
+    need(NAME.test(name) && atomSize(name) < 0 && Array.isArray(fs) && fs.length, 'typed data: type ' + name);
+    const names = new Set();
+    for (const f of fs) {
+      need(isObj(f) && Object.keys(f).length === 2 && typeof f.name === 'string' && typeof f.type === 'string' && NAME.test(f.name) && !names.has(f.name), `typed data: a field of ${name}`);
+      names.add(f.name);
+      need(/^[A-Za-z_$][\w$]*(\[([1-9]\d*)?\])*$/.test(f.type), `typed data: field type ${f.type}`);
+      const b = baseType(f.type); need(atomSize(b) >= 0 || (own(types, b) && b !== 'EIP712Domain'), `typed data: ${b} is not defined`);
+    }
+  }
+  // The domain type in the standard order: signers build it in that order, whatever the bundle says.
+  let at = 0;
+  for (const f of types.EIP712Domain) { const i = DOMAIN_FIELDS.findIndex(([n, ty]) => n === f.name && ty === f.type); need(i >= at, 'typed data: EIP712Domain fields'); at = i + 1; }
+  need(typeof t.primaryType === 'string' && own(types, t.primaryType) && t.primaryType !== 'EIP712Domain', 'typed data: primaryType');
+  for (const [name, fs] of Object.entries(types)) for (const f of fs) { const b = baseType(f.type); need(atomSize(b) >= 0 || !typeDeps(b, types).has(name), `typed data: ${name} contains itself`); }
+  const used = typeDeps(t.primaryType, types); used.add('EIP712Domain');
+  for (const n of Object.keys(types)) need(used.has(n), `typed data: type ${n} is not used`);
+  let count = 0;
+  const check = (type, v, depth) => {
+    need(depth <= 16 && ++count <= 4096, 'typed data: too deep or too many values');
+    const arr = arrayOf(type);
+    if (arr) { need(Array.isArray(v) && (!arr[2] || v.length === +arr[2]), 'typed data: list length for ' + type); v.forEach((x) => check(arr[1], x, depth + 1)); return; }
+    const n = atomSize(type);
+    if (n < 0) {
+      need(isObj(v) && Object.keys(v).length === types[type].length, 'typed data: fields of ' + type);
+      for (const f of types[type]) { need(own(v, f.name), `typed data: ${type}.${f.name} missing`); check(f.type, v[f.name], depth + 1); }
+    } else if (type === 'bool') need(typeof v === 'boolean', 'typed data: bool');
+    else if (type === 'string') { need(typeof v === 'string', 'typed data: string'); try { encodeURIComponent(v); } catch { need(false, 'typed data: broken text'); } }
+    else if (type === 'address') need(typeof v === 'string' && ADDR.test(v), 'typed data: address');
+    else if (type === 'bytes') need(typeof v === 'string' && HEX.test(v), 'typed data: bytes');
+    else if (type.startsWith('bytes')) need(typeof v === 'string' && new RegExp(`^0x[0-9a-fA-F]{${n * 2}}$`).test(v), 'typed data: ' + type);
+    else {
+      const signed = type[0] === 'i'; need(typeof v === 'string' && (signed ? /^(0|-?[1-9]\d*)$/ : DEC).test(v), 'typed data: ' + type);
+      const x = BigInt(v), lim = 1n << BigInt(signed ? n - 1 : n); need(x < lim && x >= (signed ? -lim : 0n), `typed data: ${v} does not fit ${type}`);
+    }
+  };
+  check('EIP712Domain', t.domain, 0); check(t.primaryType, t.message, 0);
+  return t;
+}
+export function encodeType(name, types) {
+  const [p, ...rest] = typeDeps(name, types);
+  return [p, ...rest.sort()].map((n) => `${n}(${types[n].map((f) => f.type + ' ' + f.name).join(',')})`).join('');
+}
+function encodeValue(type, v, types) { // one 32-byte word, as 64 hex digits
+  const arr = arrayOf(type);
+  if (arr) return strip(keccak(concat(...v.map((x) => hexToBytes(encodeValue(arr[1], x, types))))));
+  const n = atomSize(type);
+  if (n < 0) return strip(hashStruct(type, v, types));
+  if (type === 'string') return strip(keccak(utf8(v)));
+  if (type === 'bytes') return strip(keccak(v));
+  if (type === 'bool') return word(v ? 1 : 0);
+  if (type === 'address') return pad32(v);
+  if (type.startsWith('bytes')) return strip(v).toLowerCase().padEnd(64, '0');
+  const x = BigInt(v); return word(x < 0n ? (1n << 256n) + x : x); // intN: two's complement over 256 bits
+}
+export const hashStruct = (name, v, types) => keccak('0x' + strip(keccak(utf8(encodeType(name, types)))) + types[name].map((f) => encodeValue(f.type, v[f.name], types)).join(''));
+// What a Ledger shows for typed data (the domain hash and the message hash), and the hash the signature is over.
+export function typedHashes(t) {
+  const domainHash = hashStruct('EIP712Domain', t.domain, t.types), messageHash = hashStruct(t.primaryType, t.message, t.types);
+  return { domainHash, messageHash, digest: keccak('0x1901' + strip(domainHash) + strip(messageHash)) };
+}
+// Safe's service takes a delegate when the delegator signs {delegateAddress, totp} under its own domain; totp is the
+// hour, unix seconds / 3600. The same signature also serves to remove that delegate. null for any other shape.
+export function safeDelegate(t) {
+  const is = (fs, want) => Array.isArray(fs) && fs.length === want.length && fs.every((f, i) => f.name === want[i][0] && f.type === want[i][1]);
+  if (Object.keys(t.types).length !== 2 || t.primaryType !== 'Delegate' || !is(t.types.EIP712Domain, DOMAIN_FIELDS.slice(0, 3)) ||
+    !is(t.types.Delegate, [['delegateAddress', 'address'], ['totp', 'uint256']]) || t.domain.name !== 'Safe Transaction Service' || t.domain.version !== '1.0') return null;
+  const hour = Number(t.message.totp) * 3600e3; if (!Number.isSafeInteger(hour)) return null;
+  return { delegate: getAddress(t.message.delegateAddress), chainId: Number(t.domain.chainId), from: new Date(hour), to: new Date(hour + 3599e3) };
+}
+
 // Six digits the person types back into the signing tool. It proves the verifier was used, nothing more.
 export function confirmCode(hash) {
   const d = keccak_256(concat(utf8('countersign-code:'), hexToBytes(hash)));

@@ -170,12 +170,81 @@ function hashBlock(title, hash, lead, ref) {
   const b = el('section', ref ? 'hash ref' : 'hash'); b.append(el('h2', '', title)); if (lead) b.append(el('p', 'lead', lead));
   const grid = el('div', 'hashgrid mono'); C.group4(hash).split(' ').forEach((g) => grid.append(el('span', '', g))); b.append(grid); return b;
 }
+// ---------- typed data ----------
+// Text is signed content, so it is shown, but quoted, with characters that hide or reorder text written as codes.
+const shownText = (s) => JSON.stringify(s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => '\\u{' + c.codePointAt(0).toString(16) + '}');
+const utc = (d, a, b) => d.toISOString().slice(a, b);
+const hourText = (x) => `${utc(x.from, 11, 16)} to ${utc(x.to, 11, 16)} UTC on ${x.from.toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' })}`;
+// One field: name and type, then the value. Structs and lists open into nested boxes; every value is shown in full.
+function typedRow(name, type, v, types, depth, hint) {
+  const r = el('div', 'arg'); r.append(el('span', 'argname', `${name} (${type})`));
+  const arr = /^(.*)\[\d*\]$/.exec(type);
+  if (arr) { if (!v.length) r.append(el('span', 'mono argval', 'empty list')); v.forEach((x, i) => r.append(typedRow(`${name}[${i}]`, arr[1], x, types, depth, hint))); return r; }
+  if (Array.isArray(types[type])) { r.append(typedBox(type, v, types, depth + 1, hint)); return r; }
+  if (type === 'address') r.append(hexEl(C.checksum(v), 'argval'));
+  else if (type === 'string') r.append(el('span', 'mono argval', shownText(v)));
+  else if (type === 'bytes' && v.length > 130) {
+    r.append(el('span', 'mono argval', `${v.slice(0, 66)}… (${(v.length - 2) / 2} bytes)`));
+    const d = el('details'); d.append(el('summary', '', 'All of it')); d.append(el('div', 'mono raw', v)); r.append(d);
+  } else r.append(el('span', 'mono argval', String(v)));
+  const h = hint(name, type, v) || (/^uint(256|128|96)$/.test(type) && v.length > 15 ? `${fmtUnits(v)} if it counts 18 decimals` : '');
+  if (h) r.append(el('span', 'hint', h));
+  return r;
+}
+function typedBox(type, v, types, depth, hint, title) {
+  const box = el('div', 'call'); box.style.setProperty('--d', depth);
+  const head = el('div', 'callhead'); head.append(el('span', 'fn', title || type)); box.append(head);
+  for (const f of types[type]) box.append(typedRow(f.name, f.type, v[f.name], types, depth, hint));
+  return box;
+}
+function renderTyped(b, out) {
+  const t = b.typed; const h = C.typedHashes(t); const del = C.safeDelegate(t); const id = t.domain.chainId;
+  const chainName = id === undefined ? null : C.CHAINS[id] ? C.CHAINS[id].name : `chain ${id}`;
+  out.append(el('h1', '', del ? `A Safe delegate signature, ${chainName}` : `A signature on typed data${chainName ? ', ' + chainName : ''}`));
+  if (id === undefined) out.append(el('p', 'note bad', 'The domain names no chain, so this signature is not tied to one.'));
+  else if (!C.CHAINS[id]) out.append(el('p', 'note bad', 'This page does not know that chain. The hashes below are still correct for the data shown.'));
+  const signer = C.checksum(b.signer); const facts = el('section', 'facts'); facts.append(addressRow(signer, 'Signing as')); out.append(facts);
+  const what = el('section', 'what'); what.append(el('h2', '', 'What it does'));
+  if (del) {
+    what.append(el('p', 'plain', `Lets Safe's service for ${chainName} add this address as a delegate of the signer, or remove it. The signature carries the time code for ${hourText(del)}.`));
+    what.append(hexEl(del.delegate, 'big'));
+  } else what.append(el('p', 'plain', 'A signature on the data below. This page shows every field. It cannot tell what the contract or service that receives the signature does with it.'));
+  const hint = (name, type, v) => (name === 'chainId' && type === 'uint256' ? (C.CHAINS[v] ? C.CHAINS[v].name : 'a chain this page does not know') : del && name === 'totp' ? hourText(del) : '');
+  what.append(typedBox('EIP712Domain', t.domain, t.types, 0, hint, 'Domain'), typedBox(t.primaryType, t.message, t.types, 0, hint));
+  out.append(what);
+  // Every address in the domain and the message, for the same check as the addresses inside a transaction.
+  const found = []; const walk = (type, v, path) => {
+    const arr = /^(.*)\[\d*\]$/.exec(type);
+    if (arr) v.forEach((x, i) => walk(arr[1], x, `${path}[${i}]`));
+    else if (Array.isArray(t.types[type])) t.types[type].forEach((f) => walk(f.type, v[f.name], `${path}.${f.name}`));
+    else if (type === 'address' && !found.some((a) => a.address === C.checksum(v))) found.push({ role: path, address: C.checksum(v) });
+  };
+  walk('EIP712Domain', t.domain, 'domain'); walk(t.primaryType, t.message, 'message');
+  const others = found.filter((a) => a.address !== signer && !/^0x0{40}$/.test(a.address));
+  if (others.length && others.length <= 12) { const s = el('section', 'facts'); s.append(el('h2', '', 'Addresses named inside')); others.forEach((a) => s.append(addressRow(a.address, a.role))); out.append(s); }
+  else if (others.length > 12) out.append(hashBlock(`${others.length} addresses named inside`, C.keccak(new TextEncoder().encode(found.map((a) => a.address).join('\n'))), 'Too many to compare by eye. This fingerprint covers every address in order; match it against the list you trust.'));
+  out.append(hashBlock('Signed hash', h.digest, 'Not on the Ledger. The signature is made over this hash, which follows from the two below.', 1));
+  const done = el('section', 'confirm'); const btn = el('button', 'primary', 'I checked these addresses'); btn.type = 'button';
+  btn.addEventListener('click', () => {
+    const all = seen(); const now = new Date().toISOString();
+    for (const a of [signer, ...others.slice(0, 12).map((x) => x.address)]) all[a] = { label: all[a]?.label || '', first: all[a]?.first || now, count: (all[a]?.count || 0) + 1 };
+    store.set('cs.seen', all); done.replaceChildren(el('p', 'lead', 'Remembered on this phone. Now match the hashes below on the Ledger before approving.'));
+  });
+  done.append(btn); out.append(done);
+  out.append(hashBlock('Domain hash', h.domainHash, 'The Ledger shows two hashes for typed data. Both must match.'), hashBlock('Message hash', h.messageHash));
+  const again = el('section', 'confirm'); const fresh = el('button', 'quiet', 'Start a new transaction'); fresh.type = 'button';
+  fresh.addEventListener('click', () => { $('paste').value = ''; scrollTo(0, 0); startCamera(); });
+  again.append(fresh); out.append(again);
+  status('Read and decoded on this phone.', 'good');
+  out.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 // The page is drawn twice. First at once, from what the page knows by itself: the hash, the addresses and the
 // built-in function names never wait for the network. Then, with lookups on, the part that says what the
 // transaction does is drawn again with the names and token details this phone looked up.
 async function render(b) {
   const mine = ++run; const live = () => mine === run;
   const out = $('result'); out.replaceChildren(); out.hidden = false; $('meter').hidden = true;
+  if (b.kind === 'typed-data') return renderTyped(b, out); // nothing to look up: drawn once
   const chain = C.CHAINS[b.chainId]; const chainName = chain ? chain.name : `chain ${b.chainId} (not known to this page)`;
   const isSign = b.kind === 'safe-sign';
   const target = isSign ? b.safeTx : b;

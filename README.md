@@ -13,7 +13,7 @@ A hardware wallet that cannot decode a call shows only a hash. A hash proves not
 3. **Verify** (the page in `web/dist/verify/index.html`, on a phone). Recomputes the hash with its own code, decodes the call and any batch inside it, shows every address in full, and remembers which addresses this phone has checked before.
 4. **Sign** (`csign sign`). One flow: shows the QR while the Ledger waits with exactly the staged bytes; once approved on the device, keeps the result only if it equals the staged transaction field by field, and publishes it.
 
-It handles plain transactions, Safe owner signatures, and Safe executions (an execution is a plain transaction to the Safe; the verifier unpacks the Safe transaction inside it, recovers who signed, and shows both hashes).
+It handles plain transactions, Safe owner signatures, Safe executions (an execution is a plain transaction to the Safe; the verifier unpacks the Safe transaction inside it, recovers who signed, and shows both hashes), and EIP-712 typed data (the phone shows the domain and every field of the message, and the domain hash and message hash the device shows; a Safe delegate registration is named as one, with its hour).
 
 The QR format is small and open: any program can show it and any program can read it. It is written down in [PROTOCOL.md](PROTOCOL.md), so a wallet manager or a Safe front end can emit it and use the same verifier, and other verifiers can be written.
 
@@ -52,6 +52,7 @@ csign stage tx --chain base --from 0x… --to 0x… --path "m/44'/60'/1'/0/0" --
 csign stage tx --chain base --from 0x… --path "m/44'/60'/1'/0/0" --create --code-file out/Hook.sol/Hook.json --sig 'constructor(address,uint256)' -- 0x… 5   # deploy a contract
 csign stage safe-exec --chain eth --from 0x… --path "…" <safeTxHash>
 csign stage safe-sign --signer 0x… --path "…" request-payload.json
+csign stage typed-data --signer 0x… --path "…" typed-data.json   # EIP-712; csign sign writes the signature to a file, posts nothing
 csign sign <id>      # QR and Ledger together, then publish. `csign show <id>` shows only the QR.
 csign send --chain base --from 0x… --to 0x… --path "…" --sig 'transfer(address,uint256)' -- 0x… 1000000000000000000   # stage and sign in one, when you type the command yourself
 ```
@@ -118,6 +119,8 @@ Tested once by hand (1 Dec 2026), Stax, Ethereum app 1.24.0: a Safe deployment (
 Signer support: Ledger by hand, keystore file by a scripted run; Trezor, cloud keys and `--interactive` are passed through to `cast` and have not been run.
 
 Run by hand (11 and 14 Dec 2026): Safe owner signatures posted to Safe's service with `csign publish` on Ethereum, Base and the GenLayer chain. Since then `csign sign` posts the signature in the same flow; that joined flow has not been run yet.
+
+Typed data (`npm test`): the EIP-712 example, a message with nested lists and structs, and a Safe delegate registration hash the same in the CLI, the verifier, viem and `cast` (through a throwaway key made for the run); malformed files and bundles are refused by both sides; `csign stage typed-data` and `csign sign` run end to end with a throwaway keystore. Not yet signed on a hardware wallet.
 
 Not yet tested: `csign stage safe-exec` on a chain Safe's service does not cover.
 

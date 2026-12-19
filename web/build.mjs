@@ -15,7 +15,17 @@ const VERIFIER_URL = 'https://countersign.genlayer.foundation/verify/';
 // The example on the landing page: the signing hash of a real unsigned transferOwnership call on Base with the addresses shown there.
 const EXAMPLE_HASH = '40defafb76a02fa1cb679e5bbf3dfb2313fa31827830479b39839e0f6cf39964';
 
-const r = await build({ entryPoints: [join(here, 'src/main.js')], bundle: true, format: 'iife', minify: true, target: 'es2020', write: false, legalComments: 'none' });
+// jsQR carries a 7,000-entry Shift-JIS table, about a third of the page, used only for QR codes in Kanji mode.
+// Countersign frames are plain ASCII and never use that mode, so the table is left out: a Kanji-mode code then reads
+// as nonsense, which the frame check refuses. This keeps the page in one IPFS block (see the check at the end).
+const noKanji = { name: 'no-kanji', setup(b) {
+  b.onLoad({ filter: /[\\/]jsqr[\\/]dist[\\/]jsQR\.js$/ }, (a) => {
+    const src = readFileSync(a.path, 'utf8'); const table = /exports\.shiftJISTable = \{[^}]*\};/g; const n = (src.match(table) || []).length;
+    if (n !== 1) throw new Error(`jsQR changed: expected its Shift-JIS table once, found it ${n} times`);
+    return { contents: src.replace(table, 'exports.shiftJISTable = {};'), loader: 'js' };
+  });
+} };
+const r = await build({ entryPoints: [join(here, 'src/main.js')], bundle: true, format: 'iife', minify: true, target: 'es2020', write: false, legalComments: 'none', plugins: [noKanji] });
 const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 // The verifier has its own version (web/src/VERSION), raised only when the verifier's source changes. The package
 // version is deliberately kept out of the page, so a release of the command leaves the page, its hash and its
@@ -57,7 +67,8 @@ copyFileSync(join(here, 'src/root-sw.js'), join(dist, 'sw.js'));
 
 console.log(`web/dist/verify/index.html  ${(html.length / 1024).toFixed(0)} KB  sha256 ${hash}`);
 console.log(`web/ipfs-address.txt        ${ipfs.cid}`);
-// One IPFS block holds 262,144 bytes. A larger page is split into several, and that path of web/ipfs.mjs has not
-// been compared with what the pinning service produces.
+// One IPFS block holds 262,144 bytes. A larger page is split into several. web/ipfs.mjs splits it as the reference
+// importer does with 256 KiB pieces (the tests check this), but whether the pinning service splits the same way
+// has not been seen: it may use 1 MiB pieces. In one block the address is the same either way.
 if (Buffer.byteLength(html) > 262144) console.warn(`WARNING: the verifier is ${Buffer.byteLength(html)} bytes, over one IPFS block (262144). Check the pinned address against web/ipfs-address.txt before publishing it.`);
 console.log(`web/dist/index.html         ${(landing.length / 1024).toFixed(0)} KB  landing page`);

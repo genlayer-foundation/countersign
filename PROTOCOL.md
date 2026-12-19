@@ -50,6 +50,24 @@ A Safe execution is an ordinary `tx` bundle whose `to` is the Safe and whose `da
 
 The verifier shows three hashes, computed as EIP-712 defines them for the Safe's `SafeTx` type with the domain `EIP712Domain(uint256 chainId,address verifyingContract)`: the domain hash, the message hash, and the Safe transaction hash `keccak256(0x1901 || domainHash || messageHash)`. Hardware wallets show the first two, or the third.
 
+### `kind: "typed-data"`: an EIP-712 signature
+
+| Field | Meaning |
+|---|---|
+| `v` | `1` |
+| `kind` | `"typed-data"` |
+| `signer` | the address asked to sign. Not part of the hash; shown so the person can check it |
+| `typed` | an object with exactly `types`, `primaryType`, `domain`, `message`, as `eth_signTypedData_v4` takes them |
+
+There is no top-level `chainId`: the chain, if any, is `domain.chainId`. The verifier refuses the bundle unless:
+
+- `types.EIP712Domain` exists and lists only `name` (string), `version` (string), `chainId` (uint256), `verifyingContract` (address), `salt` (bytes32), in that order, each at most once.
+- Every field is exactly `{"name", "type"}`; names are identifiers and unique within their type; every type used is atomic (`bool`, `address`, `string`, `bytes`, `bytes1`…`bytes32`, `uint8`…`uint256` and `int8`…`int256` in steps of 8) or defined in `types`, with any number of `[]` or `[k]` (k ≥ 1) after it.
+- `primaryType` is defined and is not `EIP712Domain`; every defined type is reached from it or is `EIP712Domain`; no type contains itself (EIP-712 allows that; common signing programs do not).
+- `domain` and `message` hold exactly the fields their types define. Integers are decimal strings without leading zeros (`-` allowed for `intN`) within the type's range; addresses are `0x` and 40 hex digits; `bytes` is even-length hex; `bytesN` is exactly N bytes of hex; `bool` is a JSON boolean; text is well-formed Unicode.
+
+The verifier shows the domain hash `hashStruct(EIP712Domain, domain)`, the message hash `hashStruct(primaryType, message)` and the signed hash `keccak256(0x1901 || domainHash || messageHash)`, as EIP-712 defines them. Hardware wallets that sign typed data by hash show the first two.
+
 ## How it crosses: frames
 
 1. Serialise the bundle as JSON in UTF-8.
@@ -74,7 +92,7 @@ Optional. Six digits derived from the hash, which the verifier shows and an emit
 uint32_big_endian(first 4 bytes of keccak256("countersign-code:" || hash)) mod 1000000, padded to 6 digits
 ```
 
-For a `tx` bundle the hash is the signing hash; for `safe-sign` it is the Safe transaction hash. The code shows that the verifier was used. It protects nothing by itself.
+For a `tx` bundle the hash is the signing hash; for `safe-sign` it is the Safe transaction hash; for `typed-data` the signed hash. The code shows that the verifier was used. It protects nothing by itself.
 
 ## What an emitter owes
 
@@ -117,7 +135,7 @@ Signing hash: `0x40defafb76a02fa1cb679e5bbf3dfb2313fa31827830479b39839e0f6cf3996
 
 ## Not covered yet
 
-Legacy, access-list, blob and set-code transactions; typed messages other than a Safe's `SafeTx`; plain message signing; chains that are not EVM.
+Legacy, access-list, blob and set-code transactions; plain message signing; typed data whose types contain themselves; chains that are not EVM.
 
 ## Related work
 

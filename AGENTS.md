@@ -11,6 +11,7 @@ csign stage tx --chain <c> --from <sender> --path "…" --create --code-file <ar
   [--sig 'constructor(address,uint256)' -- <args>]          # deploy a contract (or --data 0x… for the code)
 csign stage safe-exec --chain <c> --from <sender> --path "…" <safeTxHash>
 csign stage safe-sign --signer <owner> --path "…" <request-payload.json>
+csign stage typed-data --signer <addr> --path "…" <typed-data.json>   # EIP-712, the JSON eth_signTypedData_v4 takes
 csign list
 ```
 
@@ -29,6 +30,8 @@ csign sign <id>
 ```
 
 It shows the animated QR and sends the transaction to the Ledger at the same moment. They scan the QR with the verifier page, read the transaction there, compare the Ledger screen with the phone, and approve or reject on the device. The tool then checks the signed result against the staged transaction and publishes it. `--no-publish` stops after signing; `csign show <id>` shows only the QR.
+
+Typed data: `csign sign` writes the signature to `~/.countersign/bundles/<id>.signature` (or `--out <file>`) and posts it nowhere; there is no `publish` for it. Take the signature from that file and send it where it belongs. The device shows a domain hash and a message hash, as for a Safe owner signature. For a Safe delegate registration the file is valid for one hour (`totp` is unix time / 3600): stage it close to when the person will sign, and tell them the hour.
 
 Verifier page: the address in the README's Setup section. The person opens it on their phone; you never open it for them.
 

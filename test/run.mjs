@@ -366,6 +366,127 @@ if (dir) {
     ok(pic.every((l) => l.startsWith('\x1b[48;5;231m\x1b[38;5;16m')), `${bytes} bytes: drawn in exact white and black, not theme colours`);
   }
 }
+// EIP-712 typed data. Three implementations must agree: the CLI's (cli/typed.mjs, keccak from cast), the verifier's
+// (core.js) and cast's own, which is reached by signing with a throwaway key made here and checking the signature
+// against the hash. viem is a fourth where its input needs no conversion beyond numbers.
+{
+  console.log('\ntyped data (EIP-712)');
+  const T = await import('../cli/typed.mjs');
+  const { hashTypedData, recoverAddress: recover } = await import('viem');
+  const { mkdtempSync, writeFileSync, readdirSync: ls } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { spawnSync } = await import('node:child_process');
+  const D = [{ name: 'name', type: 'string' }, { name: 'version', type: 'string' }, { name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' }];
+  // The example in EIP-712 itself. Its message hash and signed hash are printed in the EIP's Example.js.
+  const mail = { types: { EIP712Domain: D, Person: [{ name: 'name', type: 'string' }, { name: 'wallet', type: 'address' }], Mail: [{ name: 'from', type: 'Person' }, { name: 'to', type: 'Person' }, { name: 'contents', type: 'string' }] },
+    primaryType: 'Mail', domain: { name: 'Ether Mail', version: '1', chainId: 1, verifyingContract: '0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC' },
+    message: { from: { name: 'Cow', wallet: '0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826' }, to: { name: 'Bob', wallet: '0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB' }, contents: 'Hello, Bob!' } };
+  // Lists of structs, of lists, fixed lists, negative numbers, dynamic bytes, a salt, and text outside ASCII.
+  const nested = { types: { EIP712Domain: [...D, { name: 'salt', type: 'bytes32' }], Person: [{ name: 'name', type: 'string' }, { name: 'wallets', type: 'address[]' }, { name: 'pets', type: 'Pet[]' }], Pet: [{ name: 'name', type: 'string' }],
+    Group: [{ name: 'title', type: 'string' }, { name: 'members', type: 'Person[]' }, { name: 'grid', type: 'uint8[2][]' }, { name: 'tags', type: 'bytes32[2]' }, { name: 'blobs', type: 'bytes[]' },
+      { name: 'deltas', type: 'int16[]' }, { name: 'open', type: 'bool' }, { name: 'notes', type: 'string[]' }, { name: 'id', type: 'bytes4' }, { name: 'big', type: 'uint256' }] },
+    primaryType: 'Group', domain: { name: 'Nested', version: '2', chainId: '0x2105', verifyingContract: '0x52908400098527886e0f7030069857d2e4169ee7', salt: '0x' + 'ab'.repeat(32) },
+    message: { title: 'Ünïcode ✓', members: [{ name: 'A', wallets: ['0x0000000000000000000000000000000000000001', '0x000000000000000000000000000000000000dEaD'], pets: [{ name: 'B' }] }, { name: 'C', wallets: [], pets: [] }],
+      grid: [[1, 2], ['3', '255']], tags: ['0x' + '11'.repeat(32), '0x' + '00'.repeat(32)], blobs: ['0x', '0xdeadbeef'], deltas: [-1, '-32768', 32767, 0], open: true, notes: [], id: '0x12345678', big: '115792089237316195423570985008687907853269984665640564039457584007913129639935' } };
+  // Safe's delegate registration as its service defines it: totp is the hour, unix seconds / 3600.
+  const totp = 499365; // 2026-12-19 21:00 UTC
+  const delegate = { types: { EIP712Domain: D.slice(0, 3), Delegate: [{ name: 'delegateAddress', type: 'address' }, { name: 'totp', type: 'uint256' }] }, primaryType: 'Delegate',
+    domain: { name: 'Safe Transaction Service', version: '1.0', chainId: 8453 }, message: { delegateAddress: '0x52908400098527886E0F7030069857D2E4169EE7', totp } };
+  const forViem = (t) => { // viem wants numbers as bigint
+    const conv = (type, v) => { const a = /^(.*)\[\d*\]$/.exec(type); if (a) return v.map((x) => conv(a[1], x)); if (Array.isArray(t.types[type])) return Object.fromEntries(t.types[type].map((f) => [f.name, conv(f.type, v[f.name])])); return /^u?int/.test(type) ? BigInt(v) : v; };
+    return { ...t, domain: conv('EIP712Domain', t.domain), message: conv(t.primaryType, t.message) };
+  };
+  // A throwaway key, made for this run in a temporary folder and used for nothing else. Its secret is never printed.
+  const kdir = mkdtempSync(join(tmpdir(), 'cs-key-')); const pw = join(kdir, 'pw'); writeFileSync(pw, 'throwaway');
+  const made = execFileSync('cast', ['wallet', 'new', kdir], { encoding: 'utf8', env: { ...process.env, CAST_PASSWORD: 'throwaway' } });
+  const keyAddr = getAddress(/Address:\s*(0x[0-9a-fA-F]{40})/.exec(made)[1]); const keyFile = join(kdir, ls(kdir).find((f) => f !== 'pw'));
+  const castSigns = (t, digest) => { const f = join(kdir, 'typed.json'); writeFileSync(f, JSON.stringify(t)); const sig = cast('wallet', 'sign', '--keystore', keyFile, '--password-file', pw, '--data', '--from-file', f);
+    try { cast('wallet', 'verify', '--address', keyAddr, '--no-hash', digest, sig); return true; } catch { return false; } };
+  const hashes = {};
+  for (const [label, raw] of [['EIP-712 Mail example', mail], ['nested lists and structs', nested], ['Safe delegate registration', delegate]]) {
+    try {
+      const t = T.normalizeTyped(raw); const cli = T.typedHashes(t);
+      let core = null; try { core = C.typedHashes(C.validateBundle({ v: 1, kind: 'typed-data', signer: keyAddr, typed: t }).typed); } catch (e) { ok(false, `${label}: the verifier refuses what stage wrote: ${e.message}`); continue; }
+      ok(core.domainHash === cli.domainHash && core.messageHash === cli.messageHash && core.digest === cli.digest, `${label}: CLI and verifier agree, signed hash ${core.digest.slice(0, 18)}…`);
+      ok(hashTypedData(forViem(t)) === core.digest, `${label}: viem agrees`);
+      ok(castSigns(t, core.digest), `${label}: cast signs exactly this hash`);
+      hashes[label] = { t, ...core };
+    } catch (e) { ok(false, `${label}: ${e.message}`); }
+  }
+  const m = hashes['EIP-712 Mail example'];
+  ok(m?.domainHash === '0xf2cee375fa42b42143804025fc449deafd50cc031ca257e0b194a650a912090f' && m.messageHash === '0xc52c0ee5d84264471806290a3f2c4cecfc5490626bf912d01f240d7a274b371e' && m.digest === '0xbe609aee343fb3c4b28e1df9e632fca64fcfaede20f02e86244efddf30957bd2', 'Mail: the domain hash, message hash and signed hash printed in EIP-712');
+  ok(C.encodeType('Mail', mail.types) === 'Mail(Person from,Person to,string contents)Person(string name,address wallet)', 'Mail: type string as in EIP-712');
+  const n = hashes['nested lists and structs'];
+  ok(n?.t.domain.chainId === '8453' && n.t.message.grid[0][0] === '1' && n.t.message.deltas[1] === '-32768' && n.t.domain.verifyingContract === '0x52908400098527886E0F7030069857D2E4169EE7', 'stage writes numbers as decimal strings and addresses in checksum form');
+  const sd = C.safeDelegate(hashes['Safe delegate registration'].t), sdc = T.safeDelegate(hashes['Safe delegate registration'].t);
+  ok(sd?.delegate === '0x52908400098527886E0F7030069857D2E4169EE7' && sd.chainId === 8453 && sd.from.toISOString() === '2026-12-19T21:00:00.000Z' && sd.to.toISOString() === '2026-12-19T21:59:59.000Z' && sdc?.from.getTime() === sd.from.getTime(), 'a Safe delegate registration is recognised, with its hour');
+  ok(C.safeDelegate(hashes['EIP-712 Mail example'].t) === null && C.safeDelegate({ ...delegate, domain: { ...delegate.domain, name: 'Safe Transaction Servic' } }) === null, 'other shapes are not given a meaning');
+  // Refusals: what stage refuses in a file, and what the verifier refuses in a bundle.
+  const bad = {
+    'a field the type does not define': (t) => { t.message.extra = 'x'; }, 'a missing field': (t) => { delete t.message.totp; }, 'an unknown type': (t) => { t.types.Delegate[1].type = 'Hour'; },
+    'uint7': (t) => { t.types.Delegate[1].type = 'uint7'; }, 'bytes33': (t) => { t.types.Delegate[1].type = 'bytes33'; }, 'uint with no size': (t) => { t.types.Delegate[1].type = 'uint'; },
+    'a type that is not used': (t) => { t.types.Spare = [{ name: 'a', type: 'bool' }]; }, 'domain fields out of order': (t) => { t.types.EIP712Domain = [D[1], D[0], D[2]]; },
+    'a domain field that is not standard': (t) => { t.types.EIP712Domain = [...D.slice(0, 3), { name: 'chain', type: 'string' }]; t.domain.chain = 'x'; },
+    'a domain value with no type': (t) => { t.domain.verifyingContract = '0x0000000000000000000000000000000000000001'; },
+    'a number out of range': (t) => { t.types.Delegate[1].type = 'uint8'; t.message.totp = 256; }, 'an inherited name used as a type': (t) => { t.types.Delegate[1].type = 'toString'; },
+    'an extra field next to the four': (t) => { t.note = 'trust me'; }, 'primaryType EIP712Domain': (t) => { t.primaryType = 'EIP712Domain'; delete t.types.Delegate; },
+    'a type that contains itself': (t) => { t.types.Delegate.push({ name: 'next', type: 'Delegate[]' }); t.message.next = []; },
+    'an address in the wrong checksum': (t) => { t.message.delegateAddress = '0x52908400098527886E0F7030069857D2E4169Ee7'; }, 'a field object with a label': (t) => { t.types.Delegate[0].label = 'safe'; },
+  };
+  const canon = T.normalizeTyped(delegate); let stageRefuses = 0, verifierRefuses = 0;
+  for (const [what, spoil] of Object.entries(bad)) {
+    const f = structuredClone(delegate); spoil(f); let s = false; try { T.normalizeTyped(f); } catch { s = true; } if (s) stageRefuses++; else console.log('     stage took ' + what);
+    // The verifier gets the canonical form, spoiled the same way (the checksum case aside: the verifier reads addresses in any case).
+    if (what === 'an address in the wrong checksum') continue;
+    const g = structuredClone(canon); spoil(g); if (typeof g.message.totp === 'number') g.message.totp = String(g.message.totp);
+    let v = false; try { C.validateBundle({ v: 1, kind: 'typed-data', signer: keyAddr, typed: g }); } catch { v = true; } if (v) verifierRefuses++; else console.log('     the verifier took ' + what);
+  }
+  ok(stageRefuses === Object.keys(bad).length, `stage refuses ${stageRefuses} of ${Object.keys(bad).length} spoiled files`);
+  ok(verifierRefuses === Object.keys(bad).length - 1, `the verifier refuses ${verifierRefuses} of ${Object.keys(bad).length - 1} spoiled bundles`);
+  const refused = (b) => { try { C.validateBundle(b); return false; } catch { return true; } };
+  ok(refused({ v: 1, kind: 'typed-data', signer: keyAddr, typed: canon, note: 'x' }) && refused({ v: 1, kind: 'typed-data', signer: keyAddr, typed: canon, chainId: 8453 }) && refused({ v: 1, kind: 'typed-data', signer: 'me', typed: canon }), 'a typed data bundle with an extra field or no signer address is refused');
+  ok(refused({ v: 1, kind: 'typed-data', signer: keyAddr, typed: { ...canon, message: { ...canon.message, totp: 499365 } } }) && refused({ v: 1, kind: 'typed-data', signer: keyAddr, typed: { ...canon, message: { ...canon.message, totp: '0499365' } } }), 'the verifier takes numbers only as decimal strings without leading zeros');
+
+  // The whole command, signing with the throwaway key: stage, sign without a screen, check, refuse to post.
+  const home = mkdtempSync(join(tmpdir(), 'cs-home-')); const env = { ...process.env, COUNTERSIGN_HOME: home };
+  const csign = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../cli/csign.mjs', import.meta.url)), ...a], { encoding: 'utf8', env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const file = join(kdir, 'delegate.json'); writeFileSync(file, JSON.stringify({ ...delegate, message: { ...delegate.message, delegateAddress: delegate.message.delegateAddress.toLowerCase() } }));
+  const st = csign('stage', 'typed-data', '--signer', keyAddr, '--keystore', keyFile, '--password-file', pw, file);
+  const id = /staged ([0-9a-f]{12})/.exec(st.stdout)?.[1];
+  ok(st.status === 0 && id && /Safe delegate registration/.test(st.stdout) && st.stdout.includes(hashes['Safe delegate registration'].domainHash) && st.stdout.includes(hashes['Safe delegate registration'].messageHash), 'csign stage typed-data prints the delegate and both hashes the Ledger shows');
+  if (id) {
+    const rec = JSON.parse(readFileSync(join(home, 'bundles', id + '.json'), 'utf8'));
+    ok(rec.hash === hashes['Safe delegate registration'].digest && JSON.stringify(Object.keys(rec.bundle)) === '["v","kind","signer","typed"]', 'the record holds the signed hash; the bundle only the signed content');
+    const { frames } = await import('../cli/csign.mjs'); const col = new C.Collector(); frames(rec, 120).forEach((f) => col.add(f));
+    const back = await C.inflatePayload(col.payload(), async (x) => new Uint8Array(inflateRawSync(x)));
+    ok(C.typedHashes(back.typed).digest === rec.hash, 'through the QR frames the verifier arrives at the same signed hash');
+    ok(/posts nothing|does not post/.test(csign('publish', id).stderr), 'csign publish says a typed data signature is not posted');
+    const sg = csign('sign', id, '--no-show');
+    const sig = /^(0x[0-9a-f]{130})$/m.exec(sg.stdout)?.[1]; const saved = readFileSync(join(home, 'bundles', id + '.signature'), 'utf8').trim();
+    ok(sg.status === 0 && sig && saved === sig && (await recover({ hash: rec.hash, signature: sig })) === keyAddr, 'csign sign with a keystore: the signature recovers to the signer over the signed hash and is written next to the record');
+    ok(/already signed/.test(csign('sign', id, '--no-show').stderr), 'a second csign sign is refused');
+  }
+  const spoiled = join(kdir, 'spoiled.json'); writeFileSync(spoiled, JSON.stringify({ ...delegate, message: { ...delegate.message, memo: 'x' } }));
+  const sp = csign('stage', 'typed-data', '--signer', keyAddr, spoiled);
+  ok(sp.status === 1 && /does not define: memo/.test(sp.stderr) && !/staged/.test(sp.stdout), 'csign stage refuses a file with a field its type does not define');
+}
+// The verifier's folder address, worked out by web/ipfs.mjs, against ipfs-unixfs-importer 17.1.1 with kubo's
+// CIDv1 settings (raw leaves, 256 KiB pieces, balanced, 174 links). The reference addresses were made once with
+// that package; it is not a dependency here. Folders of three files, the largest just under, at and over one block.
+{
+  console.log('\nIPFS address: split files as the reference importer splits them');
+  const { packFolder } = await import('../web/ipfs.mjs'); const { mkdtempSync, writeFileSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+  const bytes = (n, seed) => { const out = Buffer.alloc(n); let at = 0, k = 0; while (at < n) { const h = createHash('sha256').update(`${seed}:${k++}`).digest(); h.copy(out, at); at += h.length; } return out; };
+  const REF = { 'just under one block': [262143, 'bafybeiane5onveb2h6un5tolag5v3x3ucgrroy5rhaq26mutgvbl6o4rna'], 'exactly one block': [262144, 'bafybeiarekdm4d4tb7h3z5khqks2mghoug2lynqxmuwz3dllobkiib4vae'],
+    'one byte over': [262145, 'bafybeiestlh4a5x4r3uvpra6pnhx74au2wowitq2igan55dg3nctxfoflq'], 'two blocks and a bit': [2 * 262144 + 1000, 'bafybeihnfxcobhw7c4ayp3pcuzd7y2woy4765leaoqxngj74qpwwjmmjum'],
+    'five blocks': [5 * 262144 + 7, 'bafybeiel7dg3wazjtpfbmhc2x3nv3ftcdyy3sjvc6agpwytunf7rwe377u'] };
+  for (const [label, [n, want]] of Object.entries(REF)) {
+    const dir = mkdtempSync(join(tmpdir(), 'cs-ipfs-')); writeFileSync(join(dir, 'index.html'), bytes(n, label)); writeFileSync(join(dir, 'sw.js'), bytes(2205, 'sw')); writeFileSync(join(dir, 'icon-512.png'), bytes(8092, 'icon'));
+    ok(packFolder(dir).cid === want, `${label} (${n} bytes)`);
+  }
+  // In one block the address does not depend on the piece size, so it cannot differ from what the pinning service builds.
+  const page = new URL('../web/dist/verify/index.html', import.meta.url);
+  const { existsSync } = await import('node:fs');
+  if (existsSync(page)) { const size = statSync(page).size; ok(size <= 262144, `the built verifier fits one IPFS block: ${size} of 262144 bytes`); }
+}
 if (unread) console.log(`\n${unread} read${unread === 1 ? '' : 's'} got no answer from any public node. Those failures come from the network: run the tests again.`);
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
