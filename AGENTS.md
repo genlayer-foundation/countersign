@@ -5,7 +5,7 @@ Read `README.md` first. This file says what you do and what you leave to the per
 ## Your part: stage only
 
 ```
-csign stage tx --chain <eth|base|bnb|xlayer|genlayer> --from <sender> --to <addr> --path "<ledger derivation path>" \
+csign stage tx --chain <name, or id with --rpc-url> --from <sender> --to <addr> --path "<ledger derivation path>" \
   [--value 0.01ether] [--sig 'transfer(address,uint256)' -- <args>] [--data 0x…]
 csign stage tx --chain <c> --from <sender> --path "…" --create --code-file <artifact.json | hex file> \
   [--sig 'constructor(address,uint256)' -- <args>]          # deploy a contract (or --data 0x… for the code)
@@ -14,7 +14,7 @@ csign stage safe-sign --signer <owner> --path "…" <request-payload.json>
 csign list
 ```
 
-`stage` fixes nonce, gas and fees, simulates, signs nothing, and prints a bundle id. If `csign` is not on the path, use `node ~/Dev/countersign/cli/csign.mjs`.
+`stage` fixes nonce, gas and fees, simulates, signs nothing, and prints a bundle id. `csign` without arguments lists the chains by name. Another EVM chain: `--chain <id> --rpc-url <url>` (and `--safe-service <url>` for Safe); its fees come from its node, so say what they are. `--legacy` makes a type 0 transaction, only where the chain or the wallet needs it. `--auth <signed authorization>` makes a set-code (EIP-7702) transaction; a Ledger cannot sign one (Ethereum app 1.24.0, standard build), so tell the person it needs another signer and that the phone is then only a reading aid. Never sign an authorization yourself: it hands an account to the delegate's code. If `csign` is not on the path, use `node ~/Dev/countersign/cli/csign.mjs`.
 
 Deploying a contract: `--create` in place of `--to`. The code comes from a compiler artifact (`bytecode.object`), a hex file or `--data`; constructor values are appended from `--sig 'constructor(types)' -- values`. Staging prints the address the contract will get (it follows from the sender and its nonce). The phone shows that address, the code size, a fingerprint of the code and the constructor values it finds after the compiler's end marker; it cannot read what the code does. Give the person the keccak256 of the creation data from the build so they have something to compare the fingerprint with, and say which build it is. A large contract makes a long QR sequence (roughly 3 frames per 1,000 bytes in a tall window; the code is sized to fit the window, so a small one shows smaller codes and more frames).
 

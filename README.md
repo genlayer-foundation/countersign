@@ -13,6 +13,8 @@ A hardware wallet that cannot decode a call shows only a hash. A hash proves not
 3. **Verify** (the page in `web/dist/verify/index.html`, on a phone). Recomputes the hash with its own code, decodes the call and any batch inside it, shows every address in full, and remembers which addresses this phone has checked before.
 4. **Sign** (`csign sign`). One flow: shows the QR while the Ledger waits with exactly the staged bytes; once approved on the device, keeps the result only if it equals the staged transaction field by field, and publishes it.
 
+It covers Ethereum, Base, BNB Chain, X Layer, the GenLayer chain, Arbitrum One, OP Mainnet, Polygon, Gnosis, Avalanche, Linea, Scroll, zkSync Era, Celo, Mantle, Sonic, Unichain, World Chain, Berachain, Ink and Monad, with Safe's service on each (`csign` without arguments lists their names). Any other EVM chain works by its id: `--chain <id> --rpc-url <url>`, with `--safe-service <url>` for a Safe service; the phone shows such a chain by its number.
+
 It handles plain transactions, Safe owner signatures, and Safe executions (an execution is a plain transaction to the Safe; the verifier unpacks the Safe transaction inside it, recovers who signed, and shows both hashes).
 
 The QR format is small and open: any program can show it and any program can read it. It is written down in [PROTOCOL.md](PROTOCOL.md), so a wallet manager or a Safe front end can emit it and use the same verifier, and other verifiers can be written.
@@ -54,6 +56,8 @@ csign stage safe-exec --chain eth --from 0x… --path "…" <safeTxHash>
 csign stage safe-sign --signer 0x… --path "…" request-payload.json
 csign sign <id>      # QR and Ledger together, then publish. `csign show <id>` shows only the QR.
 csign send --chain base --from 0x… --to 0x… --path "…" --sig 'transfer(address,uint256)' -- 0x… 1000000000000000000   # stage and sign in one, when you type the command yourself
+csign stage tx --chain 1101 --rpc-url https://… --from 0x… --to 0x…    # a chain csign does not list, by its id; fees come from its node
+csign stage tx --chain polygon --legacy --from 0x… --to 0x…            # a legacy (type 0) transaction
 ```
 
 The phone needs the page over HTTPS for the camera to work. Without a camera, `csign show <id> --frames` prints the frames as text for the page's paste box.
@@ -104,6 +108,11 @@ The hash match needs a signer with its own screen. With a hardware wallet the QR
 - For real transactions on Ethereum and Base, the signing hash computed by the verifier recovers the real sender from the real signature.
 - For real Safe executions, the Safe transaction hash computed from the calldata equals the executed one, and the recovered signers are the Safe's owners.
 - Frames reassemble in any order; a changed frame and a bundle with extra fields are refused.
+- Transaction types 0, 1, 2 and 4, built and signed by `cast` with a throwaway key: the verifier's signing hash equals the hash of `cast`'s unsigned bytes and recovers the key from `cast`'s signature; for type 4 it recovers who signed each authorization. The check after signing refuses a legacy transaction with any field changed, one without the chain id in its signature, and a transaction of another type.
+- The Ledger path for legacy transactions: the device's one-byte signature value gives `cast`'s signed transaction, also for a chain id over four bytes.
+- Every listed chain's nodes and Safe service answer with the right chain id (network checks).
+
+Run by script (19 Dec 2026), throwaway keystore, nothing published: a legacy transaction and a set-code transaction staged on Base, signed through `cast`, and read back by the verifier's code with the same hash. Not yet run: a legacy transaction on a Ledger.
 
 `COUNTERSIGN_HOME=… node test/e2e.mjs`: every staged bundle goes to QR pixels, is read back with the page's QR reader, and the verifier must reach the same hash and code as the CLI, which uses different software.
 
@@ -125,7 +134,8 @@ Not yet tested: `csign stage safe-exec` on a chain Safe's service does not cover
 
 - The verifier's function names come from a small built-in list, the contract's verified source on Sourcify, or a public signature database. Each decode says which. A wrong name cannot change the hash.
 - For token transfers and approvals the phone reads the token's symbol and decimals from the token contract, so the amount shows in whole tokens. That name is the contract's own claim. Separately the page says where the address stands: known to the page (a short built-in list: USDT, USDC, wrapped native coin and GEN, checked against the chain by the tests), on CoinGecko's public token list for that chain (fetched by the phone, kept a day), the same symbol listed at a different address (shown in red with that address), or not listed. A listing says the address is the token people usually mean by that symbol; it says nothing about the transaction.
-- EIP-1559 transactions only.
+- Transactions of type 2 (EIP-1559) by default; `--legacy` stages type 0 (EIP-155). The phone also reads type 1 (access list) and type 4 (set code, EIP-7702) from any program that sends them. Blob transactions are not handled.
+- Set-code (EIP-7702) transactions: `--auth` stages one carrying authorizations signed beforehand (`cast wallet sign-auth`). Ledger's Ethereum app leaves EIP-7702 out of its standard build (1.24.0), so a Ledger cannot sign one or the authorizations in it; `csign` stops if asked to. Another signer can, and the phone then reads it but checks nothing against the computer. The phone shows every authorization: the account that signed it, recovered on the phone, and the contract whose code that account will run.
 - Not reviewed by anyone outside. A verifier with a bug gives false confidence.
 
 ## Reporting a problem
