@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import QRCode from 'qrcode';
 import * as L from './ledger.mjs';
+import * as T from './trezor.mjs';
 
 const HOME = process.env.COUNTERSIGN_HOME || join(homedir(), '.countersign');
 const DIR = join(HOME, 'bundles'); mkdirSync(DIR, { recursive: true });
@@ -278,6 +279,27 @@ async function signOnLedger(rec, o, w) {
     finally { process.removeListener('SIGINT', onInt); }
   } finally { await d.close(); }
 }
+// Signs on a Trezor through trezorctl (cli/trezor.mjs): first reads the address at the path, which must be `who`,
+// then runs sign(ctx) with the QR on screen. Returns what sign() returns, or null when trezorctl is missing (the caller
+// then uses cast, which reaches older Trezors only).
+async function signOnTrezor(rec, o, w, who, note, sign) {
+  if (!T.version()) { console.log('   ' + T.MISSING); return null; }
+  let ctx; try { ctx = await T.prepare(who, T.defaultPath(w.raw)); } catch (e) { stop(e.message); }
+  const text = note(ctx.model); const tty = !o['no-show'] && process.stdout.isTTY && process.stdin.isTTY;
+  if (!tty) console.log('   ' + text);
+  ctx.start = () => (tty ? animate(rec, o, text + ' Ctrl-C cancels.') : () => {});
+  try { return await sign(ctx); } catch (e) { stop('not signed: ' + e.message); }
+}
+// The two halves of a Safe transaction hash. A Trezor Model One signs by them and shows both; newer models are given
+// the message hash to show. They must give back the staged hash, or nothing is signed.
+function safeHashParts(b, hash) {
+  const s = b.safeTx;
+  const domainHash = keccak(cast('abi-encode', 'f(bytes32,uint256,address)', '0x47e79534a245952e8b16893a336b85a3d9ea9fa8c573f3d803afb92a79469218', String(b.chainId), b.safe));
+  const messageHash = keccak(cast('abi-encode', 'f(bytes32,address,uint256,bytes32,uint8,uint256,uint256,uint256,address,address,uint256)', '0xbb8310d486368db6bd6f849402fdd73ad53d316b5a4b2644ad6efe0f941286d8',
+    s.to, s.value, keccak(s.data), String(s.operation), s.safeTxGas, s.baseGas, s.gasPrice, s.gasToken, s.refundReceiver, s.nonce));
+  if (lc(keccak('0x1901' + domainHash.slice(2) + messageHash.slice(2))) !== lc(hash)) stop('the domain and message hashes do not give the staged Safe transaction hash; stage again');
+  return { domainHash, messageHash };
+}
 // Lists the connected Ledgers: app version, whether blind signing is on, and the address at a path. Reads only.
 async function cmdLedger(o) {
   const path = ledgerPath(o); const all = await L.devices(); if (!all.length) stop('no Ledger is connected');
@@ -295,7 +317,8 @@ async function cmdSign(o) {
   if (rec.signed && !o.force) stop(rec.published ? 'already signed and published' : 'already signed; use `csign publish`');
   if (b.kind === 'tx') {
     if (cast('nonce', '--rpc-url', rpc, b.from) !== b.nonce) stop('the account nonce has moved since staging; stage again');
-    let signed = w.kind === 'ledger' && !o['via-cast'] ? await signOnLedger(rec, o, w) : null;
+    let signed = w.kind === 'ledger' && !o['via-cast'] ? await signOnLedger(rec, o, w)
+      : w.kind === 'trezor' && !o['via-cast'] ? await signOnTrezor(rec, o, w, b.from, (m) => T.txNote(b, m), (ctx) => T.signTx(b, ctx)) : null;
     if (signed === null) {
       const r = await runWithQr(rec, o, ['mktx', '--rpc-url', rpc, '--chain', String(c.id), ...w.args, '--from', b.from, '--nonce', b.nonce, '--gas-limit', b.gasLimit,
         '--gas-price', b.maxFeePerGas, '--priority-gas-price', b.maxPriorityFeePerGas, '--value', b.value, ...(b.to === null ? ['--create', b.data] : [b.to, ...(b.data !== '0x' ? [b.data] : [])])], w);
@@ -320,9 +343,13 @@ async function cmdSign(o) {
     // cast takes the first Ledger it finds. Check first that a connected one has the owner's address at this path, and say what each has if not.
     if (w.kind === 'ledger' && await L.available()) { const d = await L.deviceFor(b.signer, ledgerPath(w.raw)).catch((e) => stop(e.message)); await d.close(); const all = await L.devices(); for (const x of all) if (!x.error) await x.close(); if (all.length > 1) stop('more than one Ledger is connected. Leave only the one that holds ' + b.signer + ' plugged in: the signing program cannot choose between them.'); }
     try {
-      const r = await runWithQr(rec, o, ['wallet', 'sign', ...w.args, '--data', '--from-file', tf], w);
-      if (r.status !== 0) stop('not signed' + (r.stderr.trim() ? ':\n' + r.stderr.trim().split('\n').slice(-4).join('\n') : ''));
-      const sig = r.stdout.trim();
+      const parts = w.kind === 'trezor' && !o['via-cast'] ? safeHashParts(b, rec.hash) : null;
+      let sig = parts ? (await signOnTrezor(rec, o, w, b.signer, (m) => T.typedNote(m, { messageHash: !!T.pythonOf(T.which()) }), (ctx) => T.signTypedData(tf, ctx, parts)))?.signature ?? null : null;
+      if (sig === null) {
+        const r = await runWithQr(rec, o, ['wallet', 'sign', ...w.args, '--data', '--from-file', tf], w);
+        if (r.status !== 0) stop('not signed' + (r.stderr.trim() ? ':\n' + r.stderr.trim().split('\n').slice(-4).join('\n') : ''));
+        sig = r.stdout.trim();
+      }
       try { cast('wallet', 'verify', '--address', b.signer, '--no-hash', rec.hash, sig); } catch { stop('the signature is not from the expected owner over the Safe transaction hash. Not kept.'); }
       rec.signed = sig; save(rec); console.log('   signed; the signature is from the expected owner over the staged hash');
     } finally { rmSync(tmp, { recursive: true, force: true }); }
@@ -386,8 +413,11 @@ csign ledger [--path "m/44'/60'/1'/0/0"]   connected Ledgers: app version, blind
 
 With a Ledger, a transaction is sent to the device directly over USB, with Ledger's signed description of the token
 when it is a transfer or approval of a listed token, so the device shows token, amount and recipient. --via-cast signs through cast instead.
+With --trezor, signing goes through trezorctl (\`uv tool install trezor\`), which reaches every current Trezor including the Safe 7
+and fetches Trezor's network and token definitions. Quit Trezor Suite first. --via-cast uses cast (older Trezors only).
 
 signer, at stage or at sign (default --ledger):  --ledger | --trezor  [--path "m/44'/60'/1'/0/0" | --mnemonic-index n]
+   --mnemonic-index n is m/44'/60'/n'/0/0 on a Ledger (Ledger Live account n+1), m/44'/60'/0'/0/n on a Trezor (Trezor Suite "Ethereum #n+1")
    --account <name> | --keystore <file>  [--password-file f]     --aws | --gcp | --turnkey     --interactive
    Only a hardware wallet gives a second screen to compare with the phone. Raw keys and seed phrases on the command line are refused.`;
 const [cmd, ...rest] = process.argv.slice(2);

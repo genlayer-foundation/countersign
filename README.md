@@ -92,11 +92,42 @@ A copy opened from IPFS never changes. When a newer verifier exists it says so (
 
 ## Signers
 
-Signing other than on a Ledger goes through Foundry's `cast`, so any wallet it drives works: `--ledger` (default) or `--trezor` with `--path`, `--account`/`--keystore`, `--aws`, `--gcp`, `--turnkey`, `--interactive`. Raw keys and seed phrases on the command line are refused.
+Signing other than on a Ledger or a Trezor goes through Foundry's `cast`, so any wallet it drives works: `--ledger` (default) or `--trezor` with `--path`, `--account`/`--keystore`, `--aws`, `--gcp`, `--turnkey`, `--interactive`. Raw keys and seed phrases on the command line are refused.
+
+With a Trezor (`--trezor`), `csign` signs through `trezorctl`, the command-line tool of Trezor's `trezor` Python package (`uv tool install trezor` or `pipx install trezor`). `cast` cannot talk to the Trezor Safe 7, which uses the newer Trezor Host Protocol; `trezorctl` reaches every current model. Before the QR appears, `csign` opens one session (a pairing code, a PIN on a Model One, or a passphrase is asked for here, once), reads the model and checks that the address at the path is the expected signer; a wrong account or passphrase wallet stops it there. Transactions go to `trezorctl ethereum -a sign-tx` with every field as staged, and `-a` fetches Trezor's signed definitions of the network and the token from data.trezor.io, so the device names the coin and the token instead of "UNKN". Safe owner signatures go as typed data, with the message hash added so that firmware 2.9.1 and later shows it (see below); a Model One, which has no full typed-data mode, signs by the domain and message hashes and shows both. The result is checked exactly as on a Ledger: a transaction must equal the staged one field by field and come from the sender, a signature must come from the owner over the staged hash, or nothing is kept or published. Quit Trezor Suite first: it holds the device while it runs, and the tool stops if it finds it open. Without `trezorctl`, or with `--via-cast`, `--trezor` goes through `cast`, which works only with older Trezors.
+
+Account numbers differ between the two makers. Trezor Suite's "Ethereum #1, #2, …" are `m/44'/60'/0'/0/0`, `m/44'/60'/0'/0/1`, …; Ledger Live's accounts 1, 2, … are `m/44'/60'/0'/0/0`, `m/44'/60'/1'/0/0`, …. `--mnemonic-index n` follows each maker (and `cast`): `m/44'/60'/0'/0/n` on a Trezor, `m/44'/60'/n'/0/0` on a Ledger. With `--path` give the full path.
 
 With a Ledger, transactions do not go through `cast`: `csign` talks to the device's Ethereum app over USB itself (`cli/ledger.mjs`, using `node-hid`). For a transfer or approval of a token on Ledger's list it first gives the device Ledger's signed description of that token, so the device shows the token, the amount and the recipient on its own screen. The device checks that description against Ledger's key; the computer cannot make one up. A token Ledger does not list (GEN, as of 30 Nov 2026) is signed as before, and the thing to match is the hash, which the Ethereum app shows for token calls only from version 1.24.0. `csign ledger` lists the connected devices with app version and address, and picks nothing: at signing, the device is chosen by the sender address. `--via-cast` signs through `cast` as before. Safe owner signatures still go through `cast`, which takes the first Ledger it finds: plug in only the one that holds the owner key (the tool checks this before signing). Close Ledger Live first: only one program can hold the device.
 
 The hash match needs a signer with its own screen. With a hardware wallet the QR and the device prompt appear together. With a key held by the computer or a cloud service there is nothing to compare against, so the tool shows the QR, waits for Enter, then signs.
+
+## What the device shows
+
+What there is to compare depends on the device. From the firmware sources (Trezor core 2.13.2 and Model One 1.15.0, Dec 2026; Ledger as tested above):
+
+| | Ledger (Ethereum app 1.24.0, hash setting on) | Trezor Safe 3, 5, 7 and Model T | Trezor Model One |
+|---|---|---|---|
+| Plain transfer | recipient, amount, transaction hash | recipient, amount, "Maximum fee"; no hash | "Send *amount* to *address*?", fees |
+| Token transfer, known token | token, amount, recipient, hash | token amount and recipient (not the token's address) | same, transfer only |
+| Token, unknown | hash | warning "Unknown contract address", that address, the amount in the smallest unit ("Wei UNKN") | amount in "Wei UNKN", no address |
+| Other contract call | transaction hash | Safe 5 and 7: "View data and hash" pages the data, then an "ERC-8213 digest" of it. Model T and Safe 3: the data in hex pages, no digest | first 120 bytes of data in hex, then a warning; no digest |
+| Typed data (EIP-712) | domain hash and message hash | the domain fields; the message fields after "Show full message"; "Confirm message hash" when the host gives it (2.9.1 and later) | "EIP-712 domain hash" and "EIP-712 message hash" |
+| Text message (personal_sign) | the message | the text (hex if not text) | the text, or hex |
+
+Notes on the Trezor:
+- No Trezor shows a transaction hash, the nonce or the chain on a send. With Trezor's definition (which `csign` fetches) the amount carries the coin's symbol; without one, "UNKN". The signed result is checked against the staged nonce and chain by `csign`, not by the device.
+- The ERC-8213 digest is keccak256 of the data's length as a 32-byte number followed by the data. Choosing "Confirm" on the first "Data" screen skips the data and the digest: choose "View data and hash". Some calls are shown decoded instead (approvals, and contracts with a clear-signing format from Trezor).
+- On typed data the device never shows a domain hash or the final hash. For a Safe transaction the message hash it shows is the Safe "message hash", not the Safe transaction hash; the device computes it itself and refuses if it differs from the one `csign` gives. Older firmware shows no hash: compare the Safe address, chain and the message fields with the phone.
+- Signing by hashes only (`sign-typed-data-hash`) works on a Model One only; newer models refuse it.
+
+## Other devices
+
+None of these can be driven by `cast`; each would need its own route like the Trezor one (research, Dec 2026, nothing built):
+- **Keystone 3 Pro** (air-gapped, QR): no command-line tool. A route would show the request as an animated QR in the terminal (`@keystonehq/bc-ur-registry-eth`, the `eth-sign-request` format) and read the signature back by camera or paste. Its screen shows full typed data with the domain and message hashes and, for a Safe transaction, the Safe transaction hash: the closest match to the phone.
+- **OneKey**: its own USB identifiers, so `trezorctl` does not find it. Its Node SDK (`@onekeyfe/hd-core`) and test tool `onekey-hw` sign EIP-1559 transactions, typed data (hash-only on Classic and Mini) and messages; a route would look like the Trezor one.
+- **BitBox02**: no general command-line tool; the Python `bitbox02` package signs EIP-1559 transactions, typed data and messages after a one-time pairing. Typed data is shown field by field with no hash; unknown calls as hex.
+- **GridPlus Lattice1**: `gridplus-sdk` only, after pairing, and its traffic goes through GridPlus's relay over the internet; large requests are shown as a hash.
 
 ## What is tested, and what is not
 
@@ -115,7 +146,7 @@ The verifier page has been used from an iPhone home-screen icon for several days
 
 Tested once by hand (1 Dec 2026), Stax, Ethereum app 1.24.0: a Safe deployment (a factory call the device cannot decode) signed over the direct path and published on the GenLayer chain; and a Safe owner signature, signed as a typed message through `cast`, where the device showed a domain hash and a message hash equal to the phone's, and the tool kept the signature only after checking it came from the owner. A signature from the wrong Ledger was refused.
 
-Signer support: Ledger by hand, keystore file by a scripted run; Trezor, cloud keys and `--interactive` are passed through to `cast` and have not been run.
+Signer support: Ledger by hand, keystore file by a scripted run; cloud keys and `--interactive` are passed through to `cast` and have not been run. Trezor through `trezorctl`: signed transactions and a Safe off-chain signature on a Safe 7 with `trezorctl` directly (6 and 10 Nov 2026, outside `csign`); the `csign` route is covered by tests with a stand-in `trezorctl` (commands, answers, refusals, fallback to `cast`) and has not been run on a device yet.
 
 Run by hand (11 and 14 Dec 2026): Safe owner signatures posted to Safe's service with `csign publish` on Ethereum, Base and the GenLayer chain. Since then `csign sign` posts the signature in the same flow; that joined flow has not been run yet.
 
