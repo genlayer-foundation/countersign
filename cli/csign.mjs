@@ -16,7 +16,7 @@ import * as T from './typed.mjs';
 const HOME = process.env.COUNTERSIGN_HOME || join(homedir(), '.countersign');
 const DIR = join(HOME, 'bundles'); mkdirSync(DIR, { recursive: true });
 export const CHAINS = {
-  eth: { id: 1, rpc: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'], maxFee: '2gwei', tip: '0.1gwei', safe: 'eth' },
+  eth: { id: 1, rpc: ['https://ethereum-rpc.publicnode.com', 'https://rpc.flashbots.net'], maxFee: '2gwei', tip: '0.1gwei', safe: 'eth' },
   base: { id: 8453, rpc: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'base' },
   bnb: { id: 56, rpc: ['https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com'], maxFee: '1gwei', tip: '0.05gwei', safe: 'bnb' },
   xlayer: { id: 196, rpc: ['https://rpc.xlayer.tech', 'https://xlayerrpc.okx.com'], maxFee: '5gwei', tip: '0.1gwei', safe: 'okb' },
