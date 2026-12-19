@@ -377,7 +377,7 @@ export async function browserInflateRaw(bytes) {
 
 // ---------- decoding ----------
 export const CHAINS = {
-  1: { name: 'Ethereum', coin: 'ETH', rpc: ['https://ethereum-rpc.publicnode.com', 'https://rpc.flashbots.net'] },
+  1: { name: 'Ethereum', coin: 'ETH', rpc: ['https://ethereum-rpc.publicnode.com', 'https://eth-mainnet.public.blastapi.io'] },
   8453: { name: 'Base', coin: 'ETH', rpc: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'] },
   56: { name: 'BNB Chain', coin: 'BNB', rpc: ['https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com'] },
   196: { name: 'X Layer', coin: 'OKB', rpc: ['https://rpc.xlayer.tech', 'https://xlayerrpc.okx.com'] },
