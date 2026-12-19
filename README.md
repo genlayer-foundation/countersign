@@ -13,7 +13,7 @@ A hardware wallet that cannot decode a call shows only a hash. A hash proves not
 3. **Verify** (the page in `web/dist/verify/index.html`, on a phone). Recomputes the hash with its own code, decodes the call and any batch inside it, shows every address in full, and remembers which addresses this phone has checked before.
 4. **Sign** (`csign sign`). One flow: shows the QR while the Ledger waits with exactly the staged bytes; once approved on the device, keeps the result only if it equals the staged transaction field by field, and publishes it.
 
-It handles plain transactions, Safe owner signatures, Safe executions (an execution is a plain transaction to the Safe; the verifier unpacks the Safe transaction inside it, recovers who signed, and shows both hashes), and EIP-712 typed data (the phone shows the domain and every field of the message, and the domain hash and message hash the device shows; a Safe delegate registration is named as one, with its hour).
+It handles plain transactions, Safe owner signatures, Safe executions (an execution is a plain transaction to the Safe; the verifier unpacks the Safe transaction inside it, recovers who signed, and shows both hashes), EIP-712 typed data (the phone shows the domain and every field of the message, and the domain hash and message hash the device shows; a Safe delegate registration and ERC-2612, DAI and Permit2 permits are described in plain words), signed messages (EIP-191, shown as text or hex) and Safe messages (an owner's signature on a message in the Safe's name, posted to Safe's service). A Safe rejection is named as one.
 
 The QR format is small and open: any program can show it and any program can read it. It is written down in [PROTOCOL.md](PROTOCOL.md), so a wallet manager or a Safe front end can emit it and use the same verifier, and other verifiers can be written.
 
@@ -53,6 +53,8 @@ csign stage tx --chain base --from 0x… --path "m/44'/60'/1'/0/0" --create --co
 csign stage safe-exec --chain eth --from 0x… --path "…" <safeTxHash>
 csign stage safe-sign --signer 0x… --path "…" request-payload.json
 csign stage typed-data --signer 0x… --path "…" typed-data.json   # EIP-712; csign sign writes the signature to a file, posts nothing
+csign stage message --signer 0x… --path "…" --text "Sign in to …"   # EIP-191; also --file or --hex
+csign stage safe-message --chain eth --safe 0x… --signer 0x… --path "…" --text "…"   # or --typed-data file; csign sign posts it to Safe's service
 csign sign <id>      # QR and Ledger together, then publish. `csign show <id>` shows only the QR.
 csign send --chain base --from 0x… --to 0x… --path "…" --sig 'transfer(address,uint256)' -- 0x… 1000000000000000000   # stage and sign in one, when you type the command yourself
 ```
@@ -121,6 +123,8 @@ Signer support: Ledger by hand, keystore file by a scripted run; Trezor, cloud k
 Run by hand (11 and 14 Dec 2026): Safe owner signatures posted to Safe's service with `csign publish` on Ethereum, Base and the GenLayer chain. Since then `csign sign` posts the signature in the same flow; that joined flow has not been run yet.
 
 Typed data (`npm test`): the EIP-712 example, a message with nested lists and structs, and a Safe delegate registration hash the same in the CLI, the verifier, viem and `cast` (through a throwaway key made for the run); malformed files and bundles are refused by both sides; `csign stage typed-data` and `csign sign` run end to end with a throwaway keystore. Not yet signed on a hardware wallet.
+
+Messages and Safe messages (`npm test`): EIP-191 hashes agree in the CLI, the verifier and viem, including text that starts with `0x` and bytes that are not text, and `csign sign` signs exactly the staged bytes (throwaway keystore). The Safe message hash equals what two real Safes (1.3.0 and 1.5.0 on Ethereum) return from `getMessageHash`. The requests to Safe's service are built and checked in the tests, never sent; posting has not been run. Permits are recognised from fixed examples, not yet from a real dapp's request.
 
 Not yet tested: `csign stage safe-exec` on a chain Safe's service does not cover.
 

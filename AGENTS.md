@@ -12,6 +12,8 @@ csign stage tx --chain <c> --from <sender> --path "…" --create --code-file <ar
 csign stage safe-exec --chain <c> --from <sender> --path "…" <safeTxHash>
 csign stage safe-sign --signer <owner> --path "…" <request-payload.json>
 csign stage typed-data --signer <addr> --path "…" <typed-data.json>   # EIP-712, the JSON eth_signTypedData_v4 takes
+csign stage message --signer <addr> --path "…" (--text "…" | --file <path> | --hex 0x…)   # EIP-191 personal_sign
+csign stage safe-message --chain <c> --safe <addr> --signer <owner> --path "…" (--text "…" | --file <path> | --hex 0x… | --typed-data <file>)
 csign list
 ```
 
@@ -31,7 +33,9 @@ csign sign <id>
 
 It shows the animated QR and sends the transaction to the Ledger at the same moment. They scan the QR with the verifier page, read the transaction there, compare the Ledger screen with the phone, and approve or reject on the device. The tool then checks the signed result against the staged transaction and publishes it. `--no-publish` stops after signing; `csign show <id>` shows only the QR.
 
-Typed data: `csign sign` writes the signature to `~/.countersign/bundles/<id>.signature` (or `--out <file>`) and posts it nowhere; there is no `publish` for it. Take the signature from that file and send it where it belongs. The device shows a domain hash and a message hash, as for a Safe owner signature. For a Safe delegate registration the file is valid for one hour (`totp` is unix time / 3600): stage it close to when the person will sign, and tell them the hour.
+Messages: `--text` signs the text's UTF-8 bytes exactly, even if it starts with `0x`; `--hex` signs the bytes the hex stands for. A Safe message is checked against the Safe's own `getMessageHash` at staging, and `csign sign` posts the owner's signature to Safe's service in the same flow (`--no-publish` holds it; `csign publish <id>` retries). Safe's service takes only text or typed data, so a Safe message of bytes that are not UTF-8 is refused.
+
+Typed data and messages: `csign sign` writes the signature to `~/.countersign/bundles/<id>.signature` (or `--out <file>`) and posts it nowhere; there is no `publish` for it. Take the signature from that file and send it where it belongs. The device shows a domain hash and a message hash, as for a Safe owner signature. For a Safe delegate registration the file is valid for one hour (`totp` is unix time / 3600): stage it close to when the person will sign, and tell them the hour.
 
 Verifier page: the address in the README's Setup section. The person opens it on their phone; you never open it for them.
 

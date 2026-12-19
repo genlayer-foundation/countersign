@@ -68,6 +68,36 @@ There is no top-level `chainId`: the chain, if any, is `domain.chainId`. The ver
 
 The verifier shows the domain hash `hashStruct(EIP712Domain, domain)`, the message hash `hashStruct(primaryType, message)` and the signed hash `keccak256(0x1901 || domainHash || messageHash)`, as EIP-712 defines them. Hardware wallets that sign typed data by hash show the first two.
 
+### `kind: "message"`: a signed message (EIP-191, `personal_sign`)
+
+| Field | Meaning |
+|---|---|
+| `v` | `1` |
+| `kind` | `"message"` |
+| `signer` | the address asked to sign |
+| `message` | the message bytes as hex, 1 to 16384 bytes, whatever they hold |
+
+The message always travels as hex, so text that happens to start with `0x` cannot be mistaken for bytes. The signed hash is `keccak256("\x19Ethereum Signed Message:\n" || length in decimal || message)`. Devices show the message itself; the verifier shows it as text when it is UTF-8 with no control characters other than line breaks and tabs and nothing that hides or reorders text, and as hex otherwise, and says which.
+
+### `kind: "safe-message"`: a Safe owner's signature on a message in the Safe's name
+
+| Field | Meaning |
+|---|---|
+| `v` | `1` |
+| `kind` | `"safe-message"` |
+| `chainId` | chain id |
+| `safe` | the Safe's address |
+| `signer` | the owner who is asked to sign |
+| `message` or `typed` | exactly one: the message bytes as hex (as for `message`), or typed data (as for `typed-data`) |
+
+The inner hash is the EIP-191 hash of `message`, or the EIP-712 signed hash of `typed`. The owner signs, as EIP-712 typed data, `SafeMessage(bytes message)` with the inner hash as `message`, under the domain `EIP712Domain(uint256 chainId,address verifyingContract)` with the Safe as the contract. The verifier shows the domain hash and message hash of that, and the Safe message hash `keccak256(0x1901 || domainHash || messageHash)`, which is what the Safe's compatibility fallback handler returns from `getMessageHash(bytes)` (Safe 1.3.0 and later).
+
+### What the verifier says about a few shapes
+
+- A Safe transaction to the Safe itself with value 0, empty data and operation 0 is a rejection: it uses up its nonce so the queued transaction with that nonce cannot run.
+- Typed data shaped exactly like an ERC-2612 `Permit`, DAI's `Permit`, or Uniswap Permit2's `PermitSingle`, `PermitBatch`, `PermitTransferFrom` or `PermitBatchTransferFrom` (Permit2 only under the domain of its contract at `0x000000000022D473030F116dDEE9F6B43aC78BA3`) is described as the right it gives: spender, token by address, amount (or unlimited) and dates. The Permit2 shape under another domain is flagged.
+- For a transaction with data, the ERC-8213 data digest `keccak256(uint256 data length || data)`, which Trezor Safe 5 and 7 show under "View data and hash".
+
 ## How it crosses: frames
 
 1. Serialise the bundle as JSON in UTF-8.
@@ -92,7 +122,7 @@ Optional. Six digits derived from the hash, which the verifier shows and an emit
 uint32_big_endian(first 4 bytes of keccak256("countersign-code:" || hash)) mod 1000000, padded to 6 digits
 ```
 
-For a `tx` bundle the hash is the signing hash; for `safe-sign` it is the Safe transaction hash; for `typed-data` the signed hash. The code shows that the verifier was used. It protects nothing by itself.
+For a `tx` bundle the hash is the signing hash; for `safe-sign` it is the Safe transaction hash; for `typed-data` the signed hash; for `message` the EIP-191 hash; for `safe-message` the Safe message hash. The code shows that the verifier was used. It protects nothing by itself.
 
 ## What an emitter owes
 
@@ -135,7 +165,7 @@ Signing hash: `0x40defafb76a02fa1cb679e5bbf3dfb2313fa31827830479b39839e0f6cf3996
 
 ## Not covered yet
 
-Legacy, access-list, blob and set-code transactions; plain message signing; typed data whose types contain themselves; chains that are not EVM.
+Legacy, access-list, blob and set-code transactions; typed data whose types contain themselves; chains that are not EVM.
 
 ## Related work
 
