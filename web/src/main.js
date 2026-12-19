@@ -165,6 +165,26 @@ async function tokenList(chainId) {
     return t;
   } catch { return kept(); }
 }
+// What the transaction type adds: a line for a legacy or access-list transaction, and for a set-code transaction
+// (EIP-7702) every authorization, with the account it hands over to contract code, recovered here from its signature.
+async function typeNotes(b) {
+  const t = C.txType(b); const box = el('section', 'facts'); const extra = []; const s = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  if (t === 0) box.append(el('p', 'plain', 'Legacy transaction (type 0), with the chain id in its signature.'));
+  if (t === 1) box.append(el('p', 'plain', 'Access-list transaction (type 1).'));
+  if (b.accessList?.length) box.append(el('p', 'plain', `Access list: ${s(b.accessList.length, 'address')}, ${s(b.accessList.reduce((n, e) => n + e.storageKeys.length, 0), 'storage slot')}. It changes the gas cost, not what the transaction does.`));
+  if (t === 4) {
+    const auths = await C.authorities(b);
+    box.append(el('h2', '', 'Hands accounts over to contract code (EIP-7702)'));
+    box.append(el('p', 'note bad', 'Each account below will run the code at its delegate address whenever it is called, until it is changed again. That code can move everything the account holds. Approve only a delegate you have checked yourself.'));
+    auths.forEach((a, i) => {
+      box.append(el('div', 'idx', `authorization ${i + 1} of ${auths.length}: chain ${a.chainId === '0' ? 'any' : a.chainId}, nonce ${a.nonce}`));
+      if (a.authority) { box.append(addressRow(a.authority, 'Account handed over')); extra.push(a.authority); }
+      box.append(addressRow(a.delegate, 'Code it will run')); extra.push(a.delegate);
+      for (const n of a.notes) box.append(el('p', 'note bad', n));
+    });
+  }
+  return { box: box.childNodes.length ? box : null, extra };
+}
 // Which device shows which hash. A Ledger signs typed data by its two hashes; a Trezor shows the domain fields and
 // can show the message hash; neither shows a transaction hash in the same way (see each block).
 const DOMAIN_LEAD = 'Shown by the Ledger. A Trezor shows the domain fields instead, as above.';
@@ -360,17 +380,20 @@ async function render(b) {
   const first = await read(null);
   if (!live()) return;
   const isExec = !isSign && first.selector === C.EXEC_SELECTOR && first.inner;
-  out.append(el('h1', '', isSign ? `A signature on a Safe transaction, ${chainName}` : isExec ? `Execution of a Safe transaction, ${chainName}` : isCreate ? `A contract creation on ${chainName}` : `A transaction on ${chainName}`));
+  out.append(el('h1', '', isSign ? `A signature on a Safe transaction, ${chainName}` : isExec ? `Execution of a Safe transaction, ${chainName}` : isCreate ? `A contract creation on ${chainName}` : C.txType(b) === 4 ? `A set-code transaction on ${chainName}` : `A transaction on ${chainName}`));
   if (!chain) out.append(el('p', 'note bad', 'This page does not know that chain. The hash below is still correct for the data shown.'));
 
   const facts = el('section', 'facts');
   if (isSign) { facts.append(addressRow(b.safe, 'Safe')); facts.append(addressRow(b.signer, 'Signing as owner')); facts.append(el('p', 'plain', `Safe nonce ${b.safeTx.nonce}`)); }
   else {
     facts.append(addressRow(b.from, 'Sent from')); facts.append(isCreate ? addressRow(created, 'New contract') : addressRow(b.to, isExec ? 'Safe' : 'Sent to'));
-    const fee = BigInt(b.gasLimit) * BigInt(b.maxFeePerGas);
-    facts.append(el('p', 'plain', `Carries ${fmtUnits(b.value)} ${chain?.coin || 'coin'}. Account nonce ${b.nonce}. Network fee at most ${fmtUnits(fee)} ${chain?.coin || ''}.`));
+    const fee = BigInt(b.gasLimit) * BigInt(C.feeCap(b));
+    facts.append(el('p', 'plain', `Carries ${fmtUnits(b.value)} ${chain?.coin || 'coin'}. Account nonce ${b.nonce}. Network fee at most ${fmtUnits(fee)} ${chain?.coin || 'coin'}.`));
   }
   out.append(facts);
+  const kinds = isSign ? { box: null, extra: [] } : await typeNotes(b);
+  if (!live()) return;
+  if (kinds.box) out.append(kinds.box);
 
   // Contracts whose functions the page does not know by itself: each is asked about once.
   const unknown = new Set(); { const walk = (n) => { if (n.source === 'none' && n.selector) unknown.add(n.to); n.children.forEach(walk); }; walk(first); }
@@ -412,7 +435,7 @@ async function render(b) {
   const btn = el('button', 'primary', 'I checked these addresses'); btn.type = 'button';
   btn.addEventListener('click', () => {
     const all = seen(); const now = new Date().toISOString();
-    for (const a of [isSign ? b.safe : b.from, isSign ? b.signer : (b.to || created), ...uniq.slice(0, 12).map((x) => x.address)]) all[a] = { label: all[a]?.label || '', first: all[a]?.first || now, count: (all[a]?.count || 0) + 1 };
+    for (const a of [isSign ? b.safe : b.from, isSign ? b.signer : (b.to || created), ...uniq.slice(0, 12).map((x) => x.address), ...kinds.extra]) all[a] = { label: all[a]?.label || '', first: all[a]?.first || now, count: (all[a]?.count || 0) + 1 };
     store.set('cs.seen', all);
     done.replaceChildren(el('p', 'lead', `Remembered on this phone. Now match the ${isSign ? 'hashes' : 'hash'} below on the device before approving.`));
   });

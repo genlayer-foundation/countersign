@@ -27,13 +27,27 @@ Numbers are decimal strings without leading zeros. Byte strings are `0x` followe
 | `to` | the recipient, or `null` for a contract creation |
 | `value` | amount in wei |
 | `data` | call data, or for a creation the code to deploy (must not be empty then) |
-| `nonce`, `gasLimit`, `maxFeePerGas`, `maxPriorityFeePerGas` | as in the transaction |
+| `nonce`, `gasLimit` | as in the transaction |
+| `type` | the transaction type, a JSON number: `0`, `1`, `2` or `4`. Left out, the type is 2 |
+| `maxFeePerGas`, `maxPriorityFeePerGas` | types 2 and 4 only |
+| `gasPrice` | types 0 and 1 only |
+| `accessList` | an array of objects with exactly `address` and `storageKeys` (32-byte values). Required for type 1, optional for 2 and 4, absent for 0 |
+| `authorizationList` | type 4 only, at least one: objects with exactly `chainId`, `address`, `nonce` (decimal strings, the address as usual), `yParity` (`0` or `1`, a JSON number), `r`, `s` (32 bytes each) |
 
-Only EIP-1559 (type 2) transactions with an empty access list are covered. The hash to show is the signing hash:
+A field that does not belong to the type is refused. The hash to show is the signing hash, with `to` empty for a creation and `[]` for a missing access list:
 
-```
-keccak256(0x02 || rlp([chainId, nonce, maxPriorityFeePerGas, maxFeePerGas, gasLimit, to, value, data, []]))
-```
+| Type | Signing hash |
+|---|---|
+| 2 (EIP-1559) | `keccak256(0x02 \|\| rlp([chainId, nonce, maxPriorityFeePerGas, maxFeePerGas, gasLimit, to, value, data, accessList]))` |
+| 0 (legacy, EIP-155) | `keccak256(rlp([nonce, gasPrice, gasLimit, to, value, data, chainId, 0, 0]))` |
+| 1 (EIP-2930) | `keccak256(0x01 \|\| rlp([chainId, nonce, gasPrice, gasLimit, to, value, data, accessList]))` |
+| 4 (EIP-7702) | `keccak256(0x04 \|\| rlp([chainId, nonce, maxPriorityFeePerGas, maxFeePerGas, gasLimit, to, value, data, accessList, authorizationList]))`, each authorization as `[chainId, address, nonce, yParity, r, s]` |
+
+A legacy transaction is always EIP-155: the chain id is part of its signature, so it cannot be replayed on another chain.
+
+A set-code transaction (type 4) makes each account that signed an authorization run the code at the authorization's `address`. The verifier recovers that account from `keccak256(0x05 || rlp([chainId, address, nonce]))` and the signature, shows it with the delegate, and says plainly that the delegate's code can move everything the account holds. It also says when the chain will skip an authorization (another chain, a signature that does not recover, the sender's own authorization with the wrong nonce) and when an authorization is valid on every chain (`chainId` 0). A type 4 transaction cannot create a contract.
+
+An emitter writes `type` only for types other than 2, so a bundle for an ordinary transaction reads as before and verifiers written before types were added still accept it. Those verifiers refuse the other types, as they refuse any field they do not know.
 
 A Safe execution is an ordinary `tx` bundle whose `to` is the Safe and whose `data` is the `execTransaction` call. A verifier that recognises the call should unpack it, compute the Safe transaction hash from its arguments and recover the signers.
 
@@ -165,7 +179,7 @@ Signing hash: `0x40defafb76a02fa1cb679e5bbf3dfb2313fa31827830479b39839e0f6cf3996
 
 ## Not covered yet
 
-Legacy, access-list, blob and set-code transactions; typed data whose types contain themselves; chains that are not EVM.
+Blob transactions (type 3); typed data whose types contain themselves; chains that are not EVM.
 
 ## Related work
 

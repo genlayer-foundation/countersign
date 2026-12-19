@@ -15,12 +15,31 @@ import * as T from './typed.mjs';
 
 const HOME = process.env.COUNTERSIGN_HOME || join(homedir(), '.countersign');
 const DIR = join(HOME, 'bundles'); mkdirSync(DIR, { recursive: true });
-const CHAINS = {
+export const CHAINS = {
   eth: { id: 1, rpc: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'], maxFee: '2gwei', tip: '0.1gwei', safe: 'eth' },
   base: { id: 8453, rpc: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'base' },
   bnb: { id: 56, rpc: ['https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com'], maxFee: '1gwei', tip: '0.05gwei', safe: 'bnb' },
-  xlayer: { id: 196, rpc: ['https://rpc.xlayer.tech'], maxFee: '5gwei', tip: '0.1gwei', safe: null },
+  xlayer: { id: 196, rpc: ['https://rpc.xlayer.tech', 'https://xlayerrpc.okx.com'], maxFee: '5gwei', tip: '0.1gwei', safe: 'okb' },
   genlayer: { id: 42424242, rpc: ['https://rpc.chain.genlayer.com'], maxFee: '1gwei', tip: '0.01gwei', safe: 'genlayer' },
+  // Safe's service names (safe): checked against https://api.safe.global/tx-service/<name>/api/v1/about/ethereum-rpc/, which gives the chain id.
+  arbitrum: { id: 42161, rpc: ['https://arb1.arbitrum.io/rpc', 'https://arbitrum-one-rpc.publicnode.com'], maxFee: '0.5gwei', tip: '0', safe: 'arb1' },
+  optimism: { id: 10, rpc: ['https://mainnet.optimism.io', 'https://optimism-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'oeth' },
+  polygon: { id: 137, rpc: ['https://polygon-bor-rpc.publicnode.com', 'https://polygon.drpc.org'], maxFee: '1500gwei', tip: '30gwei', safe: 'pol' },
+  gnosis: { id: 100, rpc: ['https://rpc.gnosischain.com', 'https://gnosis-rpc.publicnode.com'], maxFee: '2gwei', tip: '0.1gwei', safe: 'gno' },
+  avalanche: { id: 43114, rpc: ['https://api.avax.network/ext/bc/C/rpc', 'https://avalanche-c-chain-rpc.publicnode.com'], maxFee: '50gwei', tip: '0.5gwei', safe: 'avax' },
+  linea: { id: 59144, rpc: ['https://rpc.linea.build', 'https://linea-rpc.publicnode.com'], maxFee: '3gwei', tip: '0.5gwei', safe: 'linea' },
+  scroll: { id: 534352, rpc: ['https://rpc.scroll.io', 'https://scroll-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'scr' },
+  // zkSync Era derives contract addresses differently and deploys through its own system contract: --create is refused there.
+  zksync: { id: 324, rpc: ['https://mainnet.era.zksync.io', 'https://zksync.drpc.org'], maxFee: '0.5gwei', tip: '0', safe: 'zksync', noCreate: true },
+  celo: { id: 42220, rpc: ['https://forno.celo.org', 'https://celo-rpc.publicnode.com'], maxFee: '1000gwei', tip: '5gwei', safe: 'celo' },
+  mantle: { id: 5000, rpc: ['https://rpc.mantle.xyz', 'https://mantle-rpc.publicnode.com'], maxFee: '200gwei', tip: '0.001gwei', safe: 'mantle' },
+  sonic: { id: 146, rpc: ['https://rpc.soniclabs.com', 'https://sonic-rpc.publicnode.com'], maxFee: '300gwei', tip: '0.01gwei', safe: 'sonic' },
+  unichain: { id: 130, rpc: ['https://mainnet.unichain.org', 'https://unichain-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'unichain' },
+  worldchain: { id: 480, rpc: ['https://worldchain-mainnet.g.alchemy.com/public', 'https://worldchain.drpc.org'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'wc' },
+  berachain: { id: 80094, rpc: ['https://rpc.berachain.com', 'https://berachain-rpc.publicnode.com'], maxFee: '20gwei', tip: '1gwei', safe: 'berachain' },
+  ink: { id: 57073, rpc: ['https://rpc-gel.inkonchain.com', 'https://ink-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'ink' },
+  // Monad charges for the whole gas limit, not the gas used.
+  monad: { id: 143, rpc: ['https://rpc.monad.xyz', 'https://monad.drpc.org'], maxFee: '500gwei', tip: '2gwei', safe: 'monad' },
 };
 const Z = '0x0000000000000000000000000000000000000000';
 const MSCO = ['0x9641d764fc13c8B624c04430C7356C1C7C8102e2', '0xA83c336B20401Af773B6219BA5027174338D1836'].map((a) => a.toLowerCase());
@@ -37,7 +56,7 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') { o._.push(...argv.slice(i + 1)); break; }
-    if (/^--[a-z-]+$/.test(a) && !['--publish', '--no-publish', '--no-show', '--force', '--create', '--via-cast', '--frames', '--once', '--ledger', '--trezor', '--aws', '--gcp', '--turnkey', '--interactive'].includes(a)) o[a.slice(2)] = argv[++i];
+    if (/^--[a-z-]+$/.test(a) && !['--publish', '--no-publish', '--no-show', '--force', '--create', '--legacy', '--via-cast', '--frames', '--once', '--ledger', '--trezor', '--aws', '--gcp', '--turnkey', '--interactive'].includes(a)) o[a.slice(2)] = argv[++i];
     else if (a.startsWith('--')) o[a.slice(2)] = true; else o._.push(a);
   }
   return o;
@@ -63,6 +82,25 @@ function walletOf(o, rec) {
   return { kind, args, raw: w, hardware: kind === 'ledger' || kind === 'trezor' };
 }
 function chainOf(name) { const c = CHAINS[name]; if (!c) stop(`unknown chain "${name}" (known: ${Object.keys(CHAINS).join(', ')})`); return c; }
+// A chain by name, or any EVM chain by its id with --rpc-url (no default fees, no Safe service unless --safe-service is
+// given). --rpc-url and --safe-service also replace a known chain's nodes and service. The node must be on that chain.
+function chainFrom(o, name) {
+  const num = /^\d+$/.test(String(name ?? '')); const key = num ? Object.keys(CHAINS).find((k) => CHAINS[k].id === Number(name)) : name;
+  if (!key && !(num && o['rpc-url'])) stop(`unknown chain "${name}" (known: ${Object.keys(CHAINS).join(', ')}; any other EVM chain: --chain <id> --rpc-url <url>)`);
+  const c = key ? { ...chainOf(key), key } : { id: Number(name), key: String(name), rpc: [], maxFee: null, tip: null, safe: null };
+  if (o['rpc-url']) { if (!/^https?:\/\//.test(o['rpc-url'])) stop('--rpc-url is not an http(s) address'); c.rpc = [o['rpc-url']]; }
+  if (o['safe-service']) c.safeUrl = String(o['safe-service']).replace(/\/+$/, '');
+  for (const u of c.rpc) if (cast('chain-id', '--rpc-url', u) !== String(c.id)) stop(`the node at ${u} is not on chain ${c.id}`);
+  if (c.safeUrl) {
+    let id = null; try { id = JSON.parse(execFileSync('curl', ['-sf', '-m', '20', `${c.safeUrl}/api/v1/about/ethereum-rpc/`], { encoding: 'utf8' })).chain_id; } catch { /* checked below */ }
+    if (id !== c.id) stop(`the Safe service at ${c.safeUrl} does not say it is on chain ${c.id}${id === null ? ' (no answer from /api/v1/about/ethereum-rpc/)' : ` (it says ${id})`}`);
+  }
+  return c;
+}
+// The chain a staged record was made for, with the nodes and Safe service it was staged with.
+const chainOfRec = (rec) => (rec.local.node ? { ...(CHAINS[rec.local.chain] || { maxFee: null, tip: null, safe: null }), ...rec.local.node } : chainOf(rec.local.chain));
+const nodeOf = (c) => (c.safeUrl || !CHAINS[c.key] || c.rpc !== CHAINS[c.key].rpc ? { id: c.id, rpc: c.rpc, ...(c.safeUrl ? { safeUrl: c.safeUrl } : {}) } : undefined);
+const safeApi = (c) => c.safeUrl || (c.safe ? `https://api.safe.global/tx-service/${c.safe}` : null);
 function checksummed(a, what) { if (!/^0x[0-9a-fA-F]{40}$/.test(a || '')) stop(`${what} is not an address`); if (cast('to-check-sum-address', a) !== a) stop(`${what} is not in checksum form: ${a}`); return a; }
 function onAllNodes(c, fn) { const r = c.rpc.map(fn); if (r.some((x) => x !== r[0])) stop('nodes disagree: ' + r.join(' / ')); return r[0]; }
 const file = (id) => join(DIR, id + '.json');
@@ -75,28 +113,75 @@ function load(id) {
 const save = (rec) => writeFileSync(file(rec.id), JSON.stringify(rec, null, 1));
 
 // ---------- stage ----------
+// Fees and transaction type. Type 2 (EIP-1559) by default; --legacy makes a type 0 transaction (EIP-155, with the
+// chain id in the signature) for chains or wallets that need one. A chain without default fees (one given by id)
+// takes them from its node. Stops when the cap is below what the network charges now.
+function feesFor(c, rpc, extra) {
+  const num = (x) => { try { return /^\d+$/.test(x) ? BigInt(x) : null; } catch { return null; } };
+  const gwei = (x) => `${cast('to-unit', x.toString(), 'gwei')} gwei`;
+  if (extra.legacy) {
+    if (extra.auth) stop('--auth needs a set-code (type 4) transaction; leave out --legacy');
+    if (extra.maxFee || extra.tip) stop('a legacy transaction has one gas price: give --gas-price, not --max-fee or --tip');
+    let price;
+    if (extra.gasPrice) price = wei(extra.gasPrice);
+    else {
+      const now = num(cast('gas-price', '--rpc-url', rpc)); if (now === null) stop('the node gave no gas price; give --gas-price');
+      price = ((now * 5n + 3n) / 4n).toString(); // a quarter above the current price
+      if (c.maxFee && BigInt(price) > BigInt(wei(c.maxFee))) stop(`the network's gas price is ${gwei(now)}, above this chain's cap of ${c.maxFee}; give --gas-price to pay it`);
+    }
+    return { type: 0, prefix: /^0x[c-f]/i, args: ['--legacy', '--gas-price', price], fields: { gasPrice: price } };
+  }
+  if (extra.gasPrice) stop('--gas-price is for --legacy; an EIP-1559 transaction takes --max-fee and --tip');
+  let base = null; try { base = num(cast('basefee', '--rpc-url', rpc)); } catch { /* checked below where needed */ }
+  let maxFee, tip;
+  if (extra.maxFee || c.maxFee) { maxFee = wei(extra.maxFee || c.maxFee); tip = wei(extra.tip || c.tip || '0'); }
+  else { // a chain given by id: twice the base fee plus the node's suggested tip
+    if (base === null) stop('the node reports no base fee, so the chain may not take EIP-1559 transactions: give --legacy, or --max-fee and --tip');
+    let t = 0n; try { const r = cast('rpc', '--rpc-url', rpc, 'eth_maxPriorityFeePerGas').replace(/"/g, ''); if (/^0x[0-9a-f]+$/i.test(r)) t = BigInt(r); } catch { /* no suggestion: no tip */ }
+    tip = extra.tip ? wei(extra.tip) : t.toString(); maxFee = (base * 2n + BigInt(tip)).toString();
+  }
+  if (BigInt(tip) > BigInt(maxFee)) stop('the tip is above the max fee');
+  if (base !== null && base > BigInt(maxFee)) stop(`the network's base fee is ${gwei(base)} now, above the max fee of ${gwei(BigInt(maxFee))}: give --max-fee`);
+  const type = extra.auth ? 4 : 2;
+  return { type, prefix: type === 4 ? /^0x04/ : /^0x02/, args: ['--gas-price', maxFee, '--priority-gas-price', tip], fields: { maxFeePerGas: maxFee, maxPriorityFeePerGas: tip } };
+}
+// A signed EIP-7702 authorization (as `cast wallet sign-auth` prints it), as bundle fields. The phone recovers the
+// authority itself from these.
+function authFields(hex) {
+  if (!/^0x([0-9a-fA-F]{2})+$/.test(hex || '')) stop('--auth takes signed authorizations (hex, as `cast wallet sign-auth` prints them), separated by commas');
+  let f; try { f = JSON.parse(cast('from-rlp', hex)); } catch { f = null; }
+  if (!Array.isArray(f) || f.length !== 6 || f.some((x) => typeof x !== 'string')) stop('--auth: not a signed authorization: ' + hex.slice(0, 20) + '…');
+  const n = (x) => BigInt(x === '0x' ? 0 : x).toString(); const w = (x) => '0x' + BigInt(x === '0x' ? 0 : x).toString(16).padStart(64, '0');
+  if (!/^0x[0-9a-f]{40}$/i.test(f[1]) || !['0x', '0x01'].includes(f[3])) stop('--auth: malformed authorization');
+  return { chainId: n(f[0]), address: cast('to-check-sum-address', f[1]), nonce: n(f[2]), yParity: Number(n(f[3])), r: w(f[4]), s: w(f[5]) };
+}
 function stageTx(c, chainKey, from, to, valueWei, data, path, extra = {}) {
   const rpc = c.rpc[0];
   if (cast('chain-id', '--rpc-url', rpc) !== String(c.id)) stop('node is not on the expected chain');
   const nonce = onAllNodes(c, (u) => cast('nonce', '--rpc-url', u, from));
   const target = to === null ? ['--create', data] : [to, ...(data !== '0x' ? [data] : [])]; // to === null: contract creation
-  if (data !== '0x') { try { cast('call', '--rpc-url', rpc, '--from', from, '--value', valueWei, ...target); } catch (e) { stop('simulation reverted: ' + e.message); } }
-  const est = cast('estimate', '--rpc-url', rpc, '--from', from, '--value', valueWei, ...target);
+  const auth = (extra.auth || []).flatMap((a) => ['--auth', a]);
+  if (data !== '0x' || auth.length) { try { cast('call', '--rpc-url', rpc, '--from', from, '--value', valueWei, ...auth, ...target); } catch (e) { stop('simulation reverted: ' + e.message); } }
+  const est = cast('estimate', '--rpc-url', rpc, '--from', from, '--value', valueWei, ...auth, ...target);
   const gasLimit = String(extra.gasLimit || Math.floor(Number(est) * 1.5));
-  const maxFee = wei(extra.maxFee || c.maxFee), tip = wei(extra.tip || c.tip);
+  const fee = feesFor(c, rpc, extra);
   const raw = cast('mktx', '--raw-unsigned', '--rpc-url', rpc, '--chain', String(c.id), '--from', from, '--nonce', nonce, '--gas-limit', gasLimit,
-    '--gas-price', maxFee, '--priority-gas-price', tip, '--value', valueWei, ...target);
-  if (!raw.startsWith('0x02')) stop('the unsigned transaction is not EIP-1559; this version handles only those');
+    ...fee.args, ...auth, '--value', valueWei, ...target);
+  if (!fee.prefix.test(raw)) stop(`the unsigned transaction is not of the expected type (${fee.type})`);
   const hash = keccak(raw);
-  const bundle = { v: 1, kind: 'tx', chainId: c.id, from, to, value: valueWei, data, nonce, gasLimit, maxFeePerGas: maxFee, maxPriorityFeePerGas: tip };
-  const rec = { id: hash.slice(2, 14), hash, bundle, local: { chain: chainKey, path, wallet: extra.wallet, rawUnsigned: raw, stagedAt: new Date().toISOString(), estimate: est, ...(to === null ? { creates: cast('compute-address', '--nonce', nonce, from).split(/\s+/).pop() } : {}), ...extra.local } };
+  const bundle = { v: 1, kind: 'tx', ...(fee.type !== 2 ? { type: fee.type } : {}), chainId: c.id, from, to, value: valueWei, data, nonce, gasLimit, ...fee.fields, ...(extra.auth ? { authorizationList: extra.auth.map(authFields) } : {}) };
+  const rec = { id: hash.slice(2, 14), hash, bundle, local: { chain: chainKey, node: nodeOf(c), ...(extra.auth ? { auth: extra.auth } : {}), path, wallet: extra.wallet, rawUnsigned: raw, stagedAt: new Date().toISOString(), estimate: est, ...(to === null ? { creates: cast('compute-address', '--nonce', nonce, from).split(/\s+/).pop() } : {}), ...extra.local } };
   save(rec); return rec;
 }
 function cmdStage(o, next = true) {
   const kind = o._[0];
   if (kind === 'tx') {
-    const c = chainOf(o.chain); const from = checksummed(o.from, '--from');
+    const c = chainFrom(o, o.chain); const from = checksummed(o.from, '--from');
     if (o.create && o.to) stop('--create deploys a new contract and takes no --to');
+    if (o.create && c.noCreate) stop(`--create is not handled on ${c.key}: the chain gives a new contract its address in its own way`);
+    if (o.auth && o.create) stop('a set-code (type 4) transaction cannot create a contract');
+    const auth = o.auth ? String(o.auth).split(',').map((a) => (authFields(a), a)) : undefined; // checked before any node is asked
+    if (auth && !['trezor', 'account', 'keystore', 'aws', 'gcp', 'turnkey', 'interactive'].some((k) => o[k])) console.log("   note: a Ledger cannot sign a set-code transaction (Ethereum app 1.24.0, standard build): give another signer at `csign sign`.");
     const to = o.create ? null : checksummed(o.to, '--to (or --create to deploy a contract)');
     let data = o.data || '0x';
     if (o.create) {
@@ -108,14 +193,14 @@ function cmdStage(o, next = true) {
       if ((data.length - 2) / 2 > 49152) stop('creation code is over the 49152-byte limit');
     } else if (o.sig) data = cast('calldata', o.sig, ...o._.slice(1));
     if (!/^0x([0-9a-fA-F]{2})*$/.test(data)) stop('--data is not hex');
-    const rec = stageTx(c, o.chain, from, to, wei(o.value || '0'), lc(data), o.path, { wallet: pickWallet(o), maxFee: o['max-fee'], tip: o.tip, gasLimit: o['gas-limit'], local: { call: o.sig ? `${o.create ? 'new contract, ' : ''}${o.sig} ${o._.slice(1).join(' ')}` : o.create ? 'new contract' : null } });
+    const rec = stageTx(c, c.key, from, to, wei(o.value || '0'), lc(data), o.path, { wallet: pickWallet(o), maxFee: o['max-fee'], tip: o.tip, gasLimit: o['gas-limit'], legacy: o.legacy, gasPrice: o['gas-price'], auth, local: { call: o.sig ? `${o.create ? 'new contract, ' : ''}${o.sig} ${o._.slice(1).join(' ')}` : o.create ? 'new contract' : null } });
     return report(rec, next);
   }
   if (kind === 'safe-exec') {
-    const c = chainOf(o.chain); if (!c.safe) stop('no Safe service configured for that chain');
+    const c = chainFrom(o, o.chain); if (!safeApi(c)) stop('no Safe service configured for that chain (--safe-service <url> gives one)');
     const h = o._[1]; if (!/^0x[0-9a-fA-F]{64}$/.test(h || '')) stop('give the Safe transaction hash');
     const from = checksummed(o.from, '--from');
-    const t = JSON.parse(execFileSync('curl', ['-sf', '-m', '20', `https://api.safe.global/tx-service/${c.safe}/api/v1/multisig-transactions/${h}/`], { encoding: 'utf8' }));
+    const t = JSON.parse(execFileSync('curl', ['-sf', '-m', '20', `${safeApi(c)}/api/v1/multisig-transactions/${h}/`], { encoding: 'utf8' }));
     if (t.isExecuted) stop('Safe\'s service says it is already executed');
     const safe = cast('to-check-sum-address', t.safe); const rpc = c.rpc[0];
     const sNonce = onAllNodes(c, (u) => first(cast('call', '--rpc-url', u, safe, 'nonce()(uint256)')));
@@ -130,12 +215,12 @@ function cmdStage(o, next = true) {
     const sigs = '0x' + cs.map((x) => x.signature.slice(2)).join('');
     const data = cast('calldata', 'execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes)', ...f, sigs);
     if (cast('call', '--rpc-url', rpc, safe, 'isOwner(address)(bool)', from) === 'true') console.log('   note: the sending key is a Safe owner. A key that is not an owner is the safer choice for executions.');
-    const rec = stageTx(c, o.chain, from, safe, '0', lc(data), o.path, { wallet: pickWallet(o), maxFee: o['max-fee'], tip: o.tip, local: { safeTxHash: h, safeNonce: sNonce, signatures: cs.length } });
+    const rec = stageTx(c, c.key, from, safe, '0', lc(data), o.path, { wallet: pickWallet(o), maxFee: o['max-fee'], tip: o.tip, legacy: o.legacy, gasPrice: o['gas-price'], local: { safeTxHash: h, safeNonce: sNonce, signatures: cs.length } });
     return report(rec);
   }
   if (kind === 'safe-sign') {
     const p = JSON.parse(readFileSync(o._[1], 'utf8')); const s = p.safeTx;
-    const chainKey = Object.keys(CHAINS).find((k) => CHAINS[k].id === Number(p.chainId)); const c = chainOf(chainKey);
+    const c = chainFrom(o, String(p.chainId)); const chainKey = c.key;
     const signer = checksummed(o.signer, '--signer'); const safe = checksummed(p.safe, 'the Safe');
     const st = { to: cast('to-check-sum-address', s.to), value: String(s.value), data: lc(s.data || '0x'), operation: Number(s.operation), safeTxGas: String(s.safeTxGas), baseGas: String(s.baseGas),
       gasPrice: String(s.gasPrice), gasToken: cast('to-check-sum-address', s.gasToken), refundReceiver: cast('to-check-sum-address', s.refundReceiver), nonce: String(s.nonce) };
@@ -144,7 +229,7 @@ function cmdStage(o, next = true) {
     const hash = onAllNodes(c, (u) => cast('call', '--rpc-url', u, safe, 'getTransactionHash(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,uint256)(bytes32)',
       st.to, st.value, st.data, String(st.operation), st.safeTxGas, st.baseGas, st.gasPrice, st.gasToken, st.refundReceiver, st.nonce));
     const bundle = { v: 1, kind: 'safe-sign', chainId: c.id, safe, signer, safeTx: st };
-    const rec = { id: hash.slice(2, 14), hash, bundle, local: { chain: chainKey, path: o.path, wallet: pickWallet(o), stagedAt: new Date().toISOString(), request: p.request || p.requestId || null } };
+    const rec = { id: hash.slice(2, 14), hash, bundle, local: { chain: chainKey, node: nodeOf(c), path: o.path, wallet: pickWallet(o), stagedAt: new Date().toISOString(), request: p.request || p.requestId || null } };
     save(rec); return report(rec);
   }
   if (kind === 'typed-data') {
@@ -169,7 +254,7 @@ function cmdStage(o, next = true) {
   if (kind === 'safe-message') {
     // A message signed in a Safe's name: each owner signs SafeMessage(bytes message) under the Safe's domain, where
     // message is the inner hash. The Safe computes that hash on chain too (its compatibility fallback handler).
-    const c = chainOf(o.chain); const signer = checksummed(o.signer, '--signer'); const safe = checksummed(o.safe, '--safe');
+    const c = chainFrom(o, o.chain); const signer = checksummed(o.signer, '--signer'); const safe = checksummed(o.safe, '--safe');
     const bundle = { v: 1, kind: 'safe-message', chainId: c.id, safe, signer }; let inner;
     if (o['typed-data']) {
       if (['text', 'file', 'hex'].some((k) => o[k] !== undefined)) stop('give either --typed-data or a message, not both');
@@ -184,7 +269,7 @@ function cmdStage(o, next = true) {
     let onchain; try { onchain = onAllNodes(c, (u) => cast('call', '--rpc-url', u, safe, 'getMessageHash(bytes)(bytes32)', inner)); }
     catch (e) { stop(/revert/i.test(e.message) ? "the Safe did not compute a message hash. It needs Safe's compatibility fallback handler, without which apps cannot check its signatures: " + e.message : "a node could not be asked for the Safe's message hash: " + e.message); }
     if (lc(onchain) !== lc(h.digest)) stop(`the Safe computes a different message hash (${onchain}) than this machine (${h.digest})`);
-    const rec = { id: h.digest.slice(2, 14), hash: h.digest, bundle, local: { chain: o.chain, path: o.path, wallet: pickWallet(o), stagedAt: new Date().toISOString(), inner, domainHash: h.domainHash, messageHash: h.messageHash, call: 'Safe message' } };
+    const rec = { id: h.digest.slice(2, 14), hash: h.digest, bundle, local: { chain: c.key, node: nodeOf(c), path: o.path, wallet: pickWallet(o), stagedAt: new Date().toISOString(), inner, domainHash: h.domainHash, messageHash: h.messageHash, call: 'Safe message' } };
     save(rec); return report(rec);
   }
   stop('stage what? tx | safe-exec | safe-sign | typed-data | message | safe-message');
@@ -196,7 +281,8 @@ function report(rec, next = true) {
   console.log(`staged ${rec.id}   (${b.kind} on ${rec.local.chain}, nothing signed)`);
   if (b.kind === 'tx') {
     console.log(`   from ${b.from}\n   to   ${b.to ?? `none: creates a contract at ${rec.local.creates}`}`);
-    console.log(`   value ${b.value} wei   nonce ${b.nonce}   gas limit ${b.gasLimit}   max fee ${b.maxFeePerGas} wei   tip ${b.maxPriorityFeePerGas} wei`);
+    console.log(`   value ${b.value} wei   nonce ${b.nonce}   gas limit ${b.gasLimit}   ${b.type === 0 ? `gas price ${b.gasPrice} wei   legacy (type 0)` : `max fee ${b.maxFeePerGas} wei   tip ${b.maxPriorityFeePerGas} wei`}`);
+    for (const a of b.authorizationList || []) console.log(`   authorization: the account that signed it runs the code at ${a.address} (chain ${a.chainId === '0' ? 'any' : a.chainId}, nonce ${a.nonce})`);
     if (rec.local.call) console.log(`   call ${rec.local.call}`);
     if (rec.local.safeTxHash) console.log(`   executes Safe transaction ${rec.local.safeTxHash} (Safe nonce ${rec.local.safeNonce}, ${rec.local.signatures} signatures)`);
     console.log(`   data ${b.data.slice(0, 74)}${b.data.length > 74 ? `… (${(b.data.length - 2) / 2} bytes)` : ''}`);
@@ -424,26 +510,46 @@ export function safeMessageRequest(api, rec, known) {
   return known ? { url: `${api}/v1/messages/${rec.hash}/signatures/`, body: { signature: rec.signed } }
     : { url: `${api}/v1/safes/${b.safe}/messages/`, body: { message: b.typed || T.utf8Text(b.message), signature: rec.signed } };
 }
+// The signed transaction, decoded by cast, must equal the staged bundle field by field: the sender recovered from the
+// signature, every field of the bundle's type, and nothing more (no access list or authorization that was not staged).
+// A legacy transaction must carry the chain id in its signature (EIP-155), so it cannot be replayed on another chain.
+export function sameAsStaged(signed, b) {
+  let t; try { t = JSON.parse(cast('decode-transaction', signed, '--json')); if (typeof t === 'string') t = JSON.parse(t); } catch { return false; }
+  const n = (x) => (x === undefined || x === null ? null : BigInt(x).toString()); const ty = b.type ?? 2;
+  const common = lc(t.signer || '') === lc(b.from) && lc(t.to || '') === lc(b.to || '') && lc(t.input || '') === b.data && n(t.nonce) === b.nonce && n(t.gas) === b.gasLimit && n(t.chainId) === String(b.chainId) &&
+    n(t.value) === b.value && !(t.accessList || []).length;
+  if (!common) return false;
+  if (ty === 0) return t.type === '0x0' && n(t.gasPrice) === b.gasPrice && t.maxFeePerGas === undefined && !t.authorizationList &&
+    [2n * BigInt(b.chainId) + 35n, 2n * BigInt(b.chainId) + 36n].includes(BigInt(t.v));
+  const fees = n(t.maxFeePerGas) === b.maxFeePerGas && n(t.maxPriorityFeePerGas) === b.maxPriorityFeePerGas;
+  if (ty === 2) return t.type === '0x2' && fees && !(t.authorizationList || []).length;
+  if (ty === 4) {
+    const got = t.authorizationList || []; const want = b.authorizationList || [];
+    return t.type === '0x4' && fees && want.length > 0 && got.length === want.length && want.every((a, i) => { const g = got[i] || {};
+      return n(g.chainId) === a.chainId && lc(g.address || '') === lc(a.address) && n(g.nonce) === a.nonce && Number(n(g.yParity)) === a.yParity && n(g.r) === n(a.r) && n(g.s) === n(a.s); });
+  }
+  return false;
+}
 async function cmdSign(o) {
   const rec = load(o._[0]); const b = rec.bundle;
   const w = walletOf(o, rec);
   if (['typed-data', 'message', 'safe-message'].includes(b.kind)) return signTyped(rec, o, w);
-  const c = chainOf(rec.local.chain); const rpc = c.rpc[0];
+  const c = chainOfRec(rec); const rpc = c.rpc[0];
   if (rec.signed && !o.force) stop(rec.published ? 'already signed and published' : 'already signed; use `csign publish`');
   if (b.kind === 'tx') {
     if (cast('nonce', '--rpc-url', rpc, b.from) !== b.nonce) stop('the account nonce has moved since staging; stage again');
+    // Ledger's Ethereum app leaves set-code transactions out of its standard build (1.24.0), so it would refuse one.
+    if (b.type === 4 && w.kind === 'ledger') stop("a set-code (EIP-7702) transaction cannot be signed on a Ledger: the standard build of Ledger's Ethereum app (1.24.0) leaves EIP-7702 out. Use another signer (see \`csign\` help); the phone is then a reading aid, not a check against this computer.");
     let signed = w.kind === 'ledger' && !o['via-cast'] ? await signOnLedger(rec, o, w) : null;
     if (signed === null) {
+      const fee = b.type === 0 ? ['--legacy', '--gas-price', b.gasPrice] : ['--gas-price', b.maxFeePerGas, '--priority-gas-price', b.maxPriorityFeePerGas, ...(rec.local.auth || []).flatMap((a) => ['--auth', a])];
       const r = await runWithQr(rec, o, ['mktx', '--rpc-url', rpc, '--chain', String(c.id), ...w.args, '--from', b.from, '--nonce', b.nonce, '--gas-limit', b.gasLimit,
-        '--gas-price', b.maxFeePerGas, '--priority-gas-price', b.maxPriorityFeePerGas, '--value', b.value, ...(b.to === null ? ['--create', b.data] : [b.to, ...(b.data !== '0x' ? [b.data] : [])])], w);
+        ...fee, '--value', b.value, ...(b.to === null ? ['--create', b.data] : [b.to, ...(b.data !== '0x' ? [b.data] : [])])], w);
       if (r.status !== 0) stop('not signed' + (r.stderr.trim() ? ':\n' + r.stderr.trim().split('\n').slice(-4).join('\n') : ''));
       signed = r.stdout.trim();
     }
+    if (!sameAsStaged(signed, b)) stop('the signed transaction differs from the staged one. Not kept, not published.');
     let t = JSON.parse(cast('decode-transaction', signed, '--json')); if (typeof t === 'string') t = JSON.parse(t);
-    const n = (x) => BigInt(x).toString();
-    const same = lc(t.signer) === lc(b.from) && lc(t.to || '') === lc(b.to || '') && lc(t.input) === b.data && n(t.nonce) === b.nonce && n(t.gas) === b.gasLimit && n(t.chainId) === String(b.chainId) &&
-      n(t.value) === b.value && t.type === '0x2' && n(t.maxFeePerGas) === b.maxFeePerGas && n(t.maxPriorityFeePerGas) === b.maxPriorityFeePerGas && !(t.accessList || []).length;
-    if (!same) stop('the signed transaction differs from the staged one. Not kept, not published.');
     rec.signed = signed; rec.txid = t.hash; save(rec);
     console.log('   signed; the result equals the staged transaction field by field');
     if (o['no-publish']) { console.log(`next:  csign publish ${rec.id}`); return; }
@@ -483,16 +589,16 @@ function cmdPublish(o) {
   const rec = load(o._[0]); const b = rec.bundle;
   if (b.kind === 'typed-data' || b.kind === 'message') stop(`a ${b.kind === 'message' ? 'message' : 'typed data'} signature has no one place to go, so csign does not post it.${rec.signed ? ` It is in ${rec.local.signatureFile}.` : ' Sign it first: csign sign ' + rec.id}`);
   if (b.kind === 'safe-message') {
-    if (!rec.signed) stop('not signed yet'); const c = chainOf(rec.local.chain);
-    if (!c.safe) stop(`Safe's service does not cover ${rec.local.chain}, so the signature was not posted. It is in ${rec.local.signatureFile}.`);
-    const api = `https://api.safe.global/tx-service/${c.safe}/api`;
+    if (!rec.signed) stop('not signed yet'); const c = chainOfRec(rec);
+    if (!safeApi(c)) stop(`Safe's service does not cover ${rec.local.chain}, so the signature was not posted. It is in ${rec.local.signatureFile}.`);
+    const api = `${safeApi(c)}/api`;
     const head = spawnSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '-m', '20', `${api}/v1/messages/${rec.hash}/`], { encoding: 'utf8' }).stdout;
     const q = safeMessageRequest(api, rec, head === '200');
     const r = spawnSync('curl', ['-s', '-m', '30', '-o', '/dev/stderr', '-w', '%{http_code}', '-X', 'POST', '-H', 'content-type: application/json', '--data', JSON.stringify(q.body), q.url], { encoding: 'utf8' });
     if (r.stdout !== '201') stop(`Safe's service answered HTTP ${r.stdout || 'nothing'}: ${(r.stderr || '').slice(0, 400)}\nThe signature is kept in ${rec.local.signatureFile}: \`csign publish ${rec.id}\` tries again.`);
     console.log(head === '200' ? 'signature added to the Safe message' : 'Safe message created with this signature'); rec.published = { at: new Date().toISOString() }; save(rec); return;
   }
-  const c = chainOf(rec.local.chain); const rpc = c.rpc[0];
+  const c = chainOfRec(rec); const rpc = c.rpc[0];
   if (!rec.signed) stop('not signed yet');
   if (b.kind === 'tx') {
     const txid = cast('publish', '--async', '--rpc-url', rpc, rec.signed).replace(/["\s]/g, '');
@@ -504,8 +610,8 @@ function cmdPublish(o) {
     rec.published = { txid, block: BigInt(r.blockNumber).toString(), status: r.status, ...(b.to === null ? { contract: r.contractAddress } : {}) }; save(rec);
   } else {
     const kept = `The signature is kept: \`csign publish ${rec.id}\` tries again.`;
-    if (!c.safe) stop(`Safe's service does not cover ${rec.local.chain}, so the signature was not posted. It is kept under ${rec.id}.`);
-    const s = b.safeTx; const api = `https://api.safe.global/tx-service/${c.safe}/api`;
+    if (!safeApi(c)) stop(`Safe's service does not cover ${rec.local.chain}, so the signature was not posted. It is kept under ${rec.id}.`);
+    const s = b.safeTx; const api = `${safeApi(c)}/api`;
     const head = spawnSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '-m', '20', `${api}/v1/multisig-transactions/${rec.hash}/`], { encoding: 'utf8' }).stdout;
     const post = (url, body) => spawnSync('curl', ['-s', '-m', '30', '-o', '/dev/stderr', '-w', '%{http_code}', '-X', 'POST', '-H', 'content-type: application/json', '--data', JSON.stringify(body), url], { encoding: 'utf8' });
     const r = head === '200' ? post(`${api}/v1/multisig-transactions/${rec.hash}/confirmations/`, { signature: rec.signed })
@@ -520,7 +626,7 @@ function cmdList() {
     console.log(`${r.id}  ${r.bundle.kind.padEnd(12)} ${r.local.chain.padEnd(8)} ${r.published ? 'published' : r.signed ? 'signed   ' : 'staged   '} ${r.local.stagedAt}  ${r.local.call || r.local.safeTxHash || r.local.request || ''}`); }
 }
 
-const HELP = `csign stage tx --chain <eth|base|bnb|xlayer|genlayer> --from <addr> --to <addr> [--value 0.1ether] [--sig 'f(type,..)' -- args..] [--data 0x..] [--path "m/44'/60'/1'/0/0"]
+const HELP = `csign stage tx --chain <name|id> --from <addr> --to <addr> [--value 0.1ether] [--sig 'f(type,..)' -- args..] [--data 0x..] [--path "m/44'/60'/1'/0/0"]
 csign stage tx --chain <c> --from <addr> --create (--code-file <artifact.json|hex file> | --data 0x..) [--sig 'constructor(type,..)' -- args..]   deploy a contract
 csign stage safe-exec --chain <c> --from <addr> [--path ..] <safeTxHash>     execute a fully signed Safe transaction
 csign stage safe-sign --signer <owner> [--path ..] <request-payload.json>    sign a Safe transaction as an owner
@@ -537,6 +643,14 @@ csign sign <id> [--out <file>]                                               for
 csign publish <id>
 csign list
 csign ledger [--path "m/44'/60'/1'/0/0"]   connected Ledgers: app version, blind signing, address at the path (reads only)
+
+chains: ${Object.keys(CHAINS).join(', ')}
+   any other EVM chain: --chain <id> --rpc-url <url> [--safe-service <url>]
+   (--rpc-url and --safe-service also replace a known chain's nodes and Safe service; each is checked to be on the chain)
+fees, at stage: --max-fee 2gwei --tip 0.1gwei (defaults per chain; from the node for a chain given by id). --gas-limit n
+   --legacy [--gas-price 1gwei]   a legacy (type 0, EIP-155) transaction, for chains or wallets that need one
+   --auth <signed authorization>[,..]   a set-code (EIP-7702, type 4) transaction carrying authorizations signed beforehand
+      (cast wallet sign-auth). Ledger's Ethereum app cannot sign these in its standard build; another signer must.
 
 With a Ledger, a transaction is sent to the device directly over USB, with Ledger's signed description of the token
 when it is a transfer or approval of a listed token, so the device shows token, amount and recipient. --via-cast signs through cast instead.

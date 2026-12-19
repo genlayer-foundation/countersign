@@ -582,6 +582,146 @@ if (dir) {
   const { existsSync } = await import('node:fs');
   if (existsSync(page)) { const size = statSync(page).size; ok(size <= 262144, `the built verifier fits one IPFS block: ${size} of 262144 bytes`); }
 }
+// Transaction types 0, 1, 2 and 4. cast builds and signs each one with a throwaway key made for this run; the
+// verifier's signing hash must equal the hash of cast's unsigned bytes and recover the key's address from cast's
+// signature. For type 4 the verifier must also recover who signed each authorization.
+{
+  console.log('\ntransaction types: the verifier agrees with cast on types 0, 1, 2 and 4');
+  const { privateKeyToAccount, generatePrivateKey } = await import('viem/accounts');
+  const { sign } = await import('viem/accounts');
+  const key = generatePrivateKey(); const me = privateKeyToAccount(key).address; // never printed, never saved
+  const dead = '0x000000000000000000000000000000000000dEaD', delegate = '0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B';
+  const al = [{ address: dead, storageKeys: ['0x' + '00'.repeat(31) + '01', '0x' + 'ab'.repeat(32)] }];
+  const decode = (raw) => { let t = JSON.parse(cast('decode-transaction', raw, '--json')); return typeof t === 'string' ? JSON.parse(t) : t; };
+  const toBundle = (t, chainId) => {
+    const b = { v: 1, kind: 'tx', chainId, from: getAddress(t.signer), to: t.to ? getAddress(t.to) : null, value: dec(t.value), data: t.input, nonce: dec(t.nonce), gasLimit: dec(t.gas) };
+    const ty = Number(t.type); if (ty !== 2) b.type = ty;
+    if (ty === 0 || ty === 1) b.gasPrice = dec(t.gasPrice); else { b.maxFeePerGas = dec(t.maxFeePerGas); b.maxPriorityFeePerGas = dec(t.maxPriorityFeePerGas); }
+    if (ty === 1 || (t.accessList || []).length) b.accessList = (t.accessList || []).map((e) => ({ address: getAddress(e.address), storageKeys: e.storageKeys }));
+    if (ty === 4) b.authorizationList = t.authorizationList.map((a) => ({ chainId: dec(a.chainId), address: getAddress(a.address), nonce: dec(a.nonce), yParity: Number(a.yParity), r: '0x' + BigInt(a.r).toString(16).padStart(64, '0'), s: '0x' + BigInt(a.s).toString(16).padStart(64, '0') }));
+    return C.validateBundle(b);
+  };
+  const auth = (chain, nonce) => cast('wallet', 'sign-auth', '--private-key', key, '--chain', String(chain), '--nonce', String(nonce), delegate);
+  const cases = [ // label, chain, extra mktx arguments
+    ['type 0 (legacy, EIP-155) on Ethereum', 1, ['--legacy', '--gas-price', '2000000000']],
+    ['type 0 on a chain id over four bytes', 1099511627779, ['--legacy', '--gas-price', '7']],
+    ['type 1 (access list)', 10, ['--legacy', '--gas-price', '2000000000', '--access-list', JSON.stringify(al)]],
+    ['type 2 (EIP-1559)', 8453, ['--gas-price', '50000000', '--priority-gas-price', '1000000']],
+    ['type 2 with an access list', 1, ['--gas-price', '50000000', '--priority-gas-price', '1000000', '--access-list', JSON.stringify(al)]],
+    ['type 4 (set code), two authorizations', 1, ['--gas-price', '50000000', '--priority-gas-price', '1000000', '--auth', auth(1, 8), '--auth', auth(0, 9)]],
+  ];
+  const signedOf = {};
+  for (const [label, chain, extra] of cases) {
+    try {
+      const common = ['--chain', String(chain), '--nonce', '7', '--gas-limit', '90000', '--value', '1000', ...extra, dead, 'transfer(address,uint256)', dead, '5'];
+      const unsigned = cast('mktx', '--raw-unsigned', '--from', me, ...common); const signed = cast('mktx', '--private-key', key, ...common);
+      const t = decode(signed); const b = toBundle(t, chain); signedOf[label] = { signed, b, t };
+      const h = C.txSigningHash(b);
+      ok(h === cast('keccak', unsigned) && (await recoverAddress({ hash: h, signature: { r: t.r, s: t.s, yParity: t.yParity !== undefined ? Number(t.yParity) : Number((BigInt(t.v) - 35n) % 2n) } })) === me,
+        `${label}: signing hash equals cast's and recovers the signer`);
+    } catch (e) { ok(false, `${label}: ${e.message.split('\n')[0]}`); }
+  }
+  const t4 = signedOf['type 4 (set code), two authorizations'];
+  if (t4) {
+    const a = await C.authorities(t4.b);
+    ok(a.length === 2 && a.every((x) => x.authority === me && x.delegate === delegate), 'type 4: every authority is recovered from its authorization');
+    ok(a[0].notes.length === 0 && a[1].notes.some((n) => /every chain/.test(n)), 'type 4: an authorization for every chain is called out');
+    const other = await C.authorities({ ...t4.b, authorizationList: [{ ...t4.b.authorizationList[0], chainId: '5' }] });
+    ok(other[0].authority !== me && other[0].notes.some((n) => /chain 5/.test(n)), 'type 4: a changed authorization recovers someone else and is flagged for the other chain');
+    const high = await C.authorities({ ...t4.b, authorizationList: [{ ...t4.b.authorizationList[0], s: '0x' + 'ff'.repeat(32) }] });
+    ok(high[0].authority === null && high[0].notes.length, 'type 4: a high-s signature is called invalid');
+  }
+  const refuse = (b, what) => { let r = false; try { C.validateBundle(b); } catch { r = true; } ok(r, 'refused: ' + what); };
+  const t0 = signedOf['type 0 (legacy, EIP-155) on Ethereum']?.b, t2 = signedOf['type 2 (EIP-1559)']?.b;
+  if (t0 && t2 && t4) {
+    refuse({ ...t0, maxFeePerGas: '1' }, 'a legacy bundle with a max fee');
+    refuse({ ...t0, accessList: [] }, 'a legacy bundle with an access list');
+    refuse({ ...t0, type: 1 }, 'type 1 without an access list');
+    refuse({ ...t2, type: 3 }, 'an unknown type (3, blobs)');
+    refuse({ ...t2, type: '2' }, 'a type given as text');
+    refuse({ ...t2, gasPrice: '1' }, 'a type 2 bundle with a gas price');
+    refuse({ ...t2, authorizationList: t4.b.authorizationList }, 'authorizations on a type 2 bundle');
+    refuse({ ...t4.b, to: null }, 'a set-code transaction that creates a contract');
+    refuse({ ...t4.b, authorizationList: [] }, 'a set-code transaction with no authorization');
+    refuse({ ...t4.b, authorizationList: [{ ...t4.b.authorizationList[0], note: 'x' }] }, 'an authorization with an extra field');
+    refuse({ ...t2, accessList: [{ address: dead, storageKeys: ['0x01'] }] }, 'an access list with a short storage key');
+    ok(C.txSigningHash({ ...t2, type: 2 }) === C.txSigningHash(t2) && C.txSigningHash({ ...t2, accessList: [] }) === C.txSigningHash(t2), 'type 2 written out, or with an empty access list, hashes the same as before');
+  }
+
+  console.log('\nafter signing: the result must equal the staged transaction, legacy ones included');
+  const { sameAsStaged } = await import('../cli/csign.mjs');
+  if (t0 && t2 && t4) {
+    const s0 = signedOf['type 0 (legacy, EIP-155) on Ethereum'].signed, s2 = signedOf['type 2 (EIP-1559)'].signed;
+    ok(sameAsStaged(s0, t0) && sameAsStaged(s2, t2) && sameAsStaged(t4.signed, t4.b), 'each signed transaction equals its bundle');
+    ok(!sameAsStaged(s0, { ...t0, gasPrice: '2000000001' }), 'a legacy transaction with another gas price is refused');
+    ok(!sameAsStaged(s0, { ...t0, chainId: 5 }), 'a legacy transaction signed for another chain is refused');
+    ok(!sameAsStaged(s0, { ...t2, ...t0, type: undefined, maxFeePerGas: '2000000000', maxPriorityFeePerGas: '2000000000' }), 'a legacy transaction is refused where an EIP-1559 one was staged');
+    ok(!sameAsStaged(s2, { ...t2, type: 0, gasPrice: t2.maxFeePerGas }), 'an EIP-1559 transaction is refused where a legacy one was staged');
+    // A legacy transaction without the chain id (before EIP-155) can be replayed on any chain: refused even when every other field matches.
+    const six = [C.hexToBytes('0x07'), C.hexToBytes(BigInt(t0.gasPrice).toString(16).padStart(8, '0')), C.hexToBytes('0x015f90'), C.hexToBytes(dead), C.hexToBytes('0x03e8'), C.hexToBytes(t0.data)];
+    const sig = await sign({ hash: C.keccak(C.rlp(six)), privateKey: key });
+    const pre = C.bytesToHex(C.rlp([...six, Uint8Array.of(27 + sig.yParity), C.hexToBytes(BigInt(sig.r).toString(16).padStart(64, '0')), C.hexToBytes(BigInt(sig.s).toString(16).padStart(64, '0'))]));
+    ok(decode(pre).signer.toLowerCase() === me.toLowerCase() && !sameAsStaged(pre, t0), 'a legacy transaction without the chain id in its signature is refused');
+    const flipped = { ...t4.b, authorizationList: [t4.b.authorizationList[1], t4.b.authorizationList[0]] };
+    ok(!sameAsStaged(t4.signed, flipped) && !sameAsStaged(t4.signed, { ...t4.b, authorizationList: [t4.b.authorizationList[0]] }), 'a set-code transaction with other authorizations is refused');
+  }
+
+  console.log('\nlegacy transactions on the Ledger path');
+  const L = await import('../cli/ledger.mjs');
+  for (const label of ['type 0 (legacy, EIP-155) on Ethereum', 'type 0 on a chain id over four bytes']) {
+    const x = signedOf[label]; if (!x) continue;
+    const common = ['--chain', String(x.b.chainId), '--nonce', '7', '--gas-limit', '90000', '--value', '1000', '--legacy', '--gas-price', x.b.gasPrice, dead, 'transfer(address,uint256)', dead, '5'];
+    const unsigned = cast('mktx', '--raw-unsigned', '--from', me, ...common);
+    // What the app answers: one byte, from at most the first four bytes of the chain id (app-ethereum, ui_common_sign_tx.c).
+    let ih = BigInt(x.b.chainId).toString(16); if (ih.length % 2) ih = '0' + ih; const idb = C.hexToBytes(ih);
+    const top = idb.slice(0, 4).reduce((n, v) => n * 256n + BigInt(v), 0n); const parity = Number((BigInt(x.t.v) - 35n) % 2n);
+    const vByte = Number((top * 2n + 35n + BigInt(parity)) % 256n);
+    const r = Buffer.from(BigInt(x.t.r).toString(16).padStart(64, '0'), 'hex'), sg = Buffer.from(BigInt(x.t.s).toString(16).padStart(64, '0'), 'hex');
+    ok(L.withSignature(unsigned, vByte, r, sg) === x.signed, `${label}: the device's one-byte answer gives cast's signed transaction`);
+  }
+  {
+    const path = "m/44'/60'/0'/0/0"; let fine = true; let checked = 0;
+    for (let n = 0; n < 420; n++) {
+      const raw = C.bytesToHex(C.rlp([C.hexToBytes('0x07'), C.hexToBytes('0x77359400'), C.hexToBytes('0x5208'), C.hexToBytes(dead), new Uint8Array(0), new Uint8Array(n).fill(0xab), C.hexToBytes('0x0a5b8c'), new Uint8Array(0), new Uint8Array(0)]));
+      const ms = L.signApdus(path, raw); const tx = Buffer.from(raw.slice(2), 'hex'); const tail = L.rlpItems(tx)[6].start;
+      let at = -L.pathBytes(path).length; const cuts = ms.map((m) => (at += m.length - 5)); checked++;
+      if (!(Buffer.concat(ms.map((m) => m.subarray(5))).equals(Buffer.concat([L.pathBytes(path), tx])) && ms.every((m) => m.length - 5 <= 255) && cuts.slice(0, -1).every((c) => c < tail))) fine = false;
+    }
+    ok(fine, `legacy: pieces join to the transaction, none ends inside chain id, 0, 0 (${checked} lengths)`);
+    let threw = false; try { L.signApdus(path, signedOf['type 4 (set code), two authorizations']?.signed || '0x04'); } catch { threw = true; } ok(threw, 'a set-code transaction is not sent to the Ledger');
+  }
+}
+// Chains: every chain the command knows is known to the phone by the same id, has nodes, and its Safe service name is
+// one checked against Safe's service. The network part asks each node and each service which chain it is on.
+{
+  console.log('\nchains');
+  const { CHAINS: CLI } = await import('../cli/csign.mjs');
+  const SAFE = { 1: 'eth', 8453: 'base', 56: 'bnb', 196: 'okb', 42424242: 'genlayer', 42161: 'arb1', 10: 'oeth', 137: 'pol', 100: 'gno', 43114: 'avax', 59144: 'linea', 534352: 'scr', 324: 'zksync',
+    42220: 'celo', 5000: 'mantle', 146: 'sonic', 130: 'unichain', 480: 'wc', 80094: 'berachain', 57073: 'ink', 143: 'monad' }; // checked 19 Dec 2026
+  const ids = Object.values(CLI).map((c) => c.id);
+  ok(new Set(ids).size === ids.length, `${ids.length} chains, no id twice`);
+  ok(Object.entries(CLI).every(([k, c]) => C.CHAINS[c.id]?.name && C.CHAINS[c.id].rpc.length), 'the phone knows every chain by name, with nodes to read from');
+  ok(Object.entries(CLI).every(([k, c]) => c.safe === (SAFE[c.id] ?? null)), "every chain's Safe service name is one checked against Safe's service");
+  ok(Object.entries(CLI).every(([k, c]) => c.rpc.length >= 2 || k === 'genlayer') && Object.values(CLI).every((c) => /^\d/.test(String(c.maxFee)) && /^\d/.test(String(c.tip))), 'two nodes per chain (the GenLayer chain has one public node), and default fees');
+  const ask = async (url, body) => { for (let i = 0; i < 2; i++) { try { const r = await fetch(url, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) } : { signal: AbortSignal.timeout(15000) }); if (r.ok) return await r.json(); } catch { /* again */ } await new Promise((r) => setTimeout(r, 1500)); } return null; };
+  const quiet = [];
+  for (const [k, c] of Object.entries(CLI)) {
+    const urls = [...new Set([...c.rpc, ...(C.CHAINS[c.id]?.rpc || [])])];
+    const got = await Promise.all(urls.map((u) => ask(u, { jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] })));
+    const wrong = urls.filter((u, i) => got[i]?.result && Number(BigInt(got[i].result)) !== c.id); urls.forEach((u, i) => { if (!got[i]?.result) quiet.push(u); });
+    const svc = c.safe ? await ask(`https://api.safe.global/tx-service/${c.safe}/api/v1/about/ethereum-rpc/`) : null; if (c.safe && !svc) quiet.push(`Safe service ${c.safe}`);
+    ok(!wrong.length && (!svc || svc.chain_id === c.id), `${k} (${c.id}): ${urls.length - wrong.length} node${urls.length === 1 ? '' : 's'}${c.safe ? `, Safe service ${c.safe}` : ''} on the right chain` + (wrong.length ? ': WRONG ' + wrong.join(', ') : '') + (svc && svc.chain_id !== c.id ? ` service says ${svc.chain_id}` : ''));
+  }
+  if (quiet.length) { unread += quiet.length; console.log('  (no answer, so not checked: ' + quiet.join(', ') + ')'); }
+  const { spawnSync } = await import('node:child_process'); const cli = fileURLToPath(new URL('../cli/csign.mjs', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [cli, 'stage', 'tx', '--from', '0x0000000000000000000000000000000000000001', ...(a.includes('--create') ? [] : ['--to', '0x0000000000000000000000000000000000000002']), ...a], { encoding: 'utf8' });
+  const r1 = run('--chain', '12345');
+  ok(r1.status === 1 && /--chain <id> --rpc-url/.test(r1.stderr), 'an unknown chain without --rpc-url is refused, with the way to name one');
+  const r2 = run('--chain', '5', '--rpc-url', 'https://ethereum-rpc.publicnode.com');
+  ok(r2.status === 1 && /not on chain 5/.test(r2.stderr), 'a node on another chain than the one named is refused');
+  const r3 = run('--chain', 'zksync', '--create', '--data', '0x6080');
+  ok(r3.status === 1 && /--create is not handled on zksync/.test(r3.stderr), '--create is refused on zkSync Era');
+}
 if (unread) console.log(`\n${unread} read${unread === 1 ? '' : 's'} got no answer from any public node. Those failures come from the network: run the tests again.`);
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
