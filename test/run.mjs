@@ -722,6 +722,146 @@ if (dir) {
   const r3 = run('--chain', 'zksync', '--create', '--data', '0x6080');
   ok(r3.status === 1 && /--create is not handled on zksync/.test(r3.stderr), '--create is refused on zkSync Era');
 }
+// Trezor route (cli/trezor.mjs). Nothing here reaches a device: a stand-in trezorctl on the PATH answers in the
+// formats trezorctl prints (python/src/trezorlib/cli/ethereum.py: sign-tx returns "Signed raw transaction:\n0x…",
+// the signing commands return {address, signature}; -j prints them as JSON), and a stand-in pgrep says whether
+// Trezor Suite is running. Signed results come from throwaway keys made for this run and never published.
+{
+  console.log('\nTrezor route');
+  const T = await import('../cli/trezor.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync, chmodSync, mkdirSync, existsSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+  const { generatePrivateKey, privateKeyToAccount, sign } = await import('viem/accounts');
+  const P0 = "m/44'/60'/0'/0/0";
+  ok(T.defaultPath({}) === P0 && T.defaultPath({ 'mnemonic-index': 3 }) === "m/44'/60'/0'/0/3" && T.defaultPath({ path: "m/44'/60'/2'/0/0" }) === "m/44'/60'/2'/0/0", "paths: Trezor's own numbering, m/44'/60'/0'/0/n");
+  { let threw = false; try { T.defaultPath({ path: "m/44'/x" }); } catch { threw = true; } ok(threw, 'a malformed path is refused'); }
+  const to = getAddress('0x' + 'ab'.repeat(20));
+  const b0 = { chainId: 8453, to, value: '1', data: '0x', nonce: '0', gasLimit: '21000', maxFeePerGas: '100000000', maxPriorityFeePerGas: '1000000' };
+  ok(JSON.stringify(T.signTxArgs(b0, P0)) === JSON.stringify(['-j', 'ethereum', '-a', 'sign-tx', '-c', '8453', '-n', P0, '-e', '2', '-i', '0', '-g', '21000', '--max-gas-fee', '100000000', '--max-priority-fee', '1000000', '--', to, '1']), 'sign-tx: every EIP-1559 field as staged, definitions fetched, no data');
+  const call = T.signTxArgs({ ...b0, data: '0xa9059cbb' + '00'.repeat(64) }, P0, { definitions: false });
+  ok(!call.includes('-a') && call[call.indexOf('-d') + 1] === '0xa9059cbb' + '00'.repeat(64) && call.at(-3) === '--', 'sign-tx: a call carries its data; without definitions there is no -a');
+  ok(T.signTxArgs({ ...b0, to: null, data: '0x6080' }, P0).at(-2) === '', 'sign-tx: a contract creation has an empty recipient');
+  { let threw = false; try { T.signTxArgs({ ...b0, value: '1e18' }, P0); } catch { threw = true; } ok(threw, 'sign-tx: a field that is not a whole number is refused'); }
+  ok(JSON.stringify(T.signTypedDataArgs(P0, '/t/typed.json')) === JSON.stringify(['-j', 'ethereum', 'sign-typed-data', '-n', P0, '/t/typed.json']), 'sign-typed-data command');
+  ok(JSON.stringify(T.signTypedDataHashArgs(P0, '0x' + '11'.repeat(32), null)) === JSON.stringify(['-j', 'ethereum', 'sign-typed-data-hash', '-n', P0, '--', '0x' + '11'.repeat(32), '']), 'sign-typed-data-hash command; no message hash is an empty argument');
+  ok(JSON.stringify(T.signMessageArgs(P0, '-hello')) === JSON.stringify(['-j', 'ethereum', 'sign-message', '-n', P0, '--', '-hello']), 'sign-message: the text comes after --, so it is never read as an option');
+  ok(T.helperArgs('0x' + 'cd'.repeat(32), ['x'])[3] === 'cd'.repeat(32), 'message-hash helper gets the hash without 0x');
+  // Recorded output shapes.
+  const raw = '0x02f86d' + 'ab'.repeat(100);
+  ok(T.parseSignedTx(JSON.stringify(`Signed raw transaction:\n${raw}`)) === raw && T.parseSignedTx(`Please confirm action on your Trezor device.\nSigned raw transaction:\n${raw.toUpperCase().replace('0X', '0x')}\n`) === raw, 'signed transaction read from JSON and from plain output');
+  { let threw = false; try { T.parseSignedTx('Transaction published with ID: 0x12'); } catch { threw = true; } ok(threw, 'output with no signed transaction is refused'); }
+  const sig = '0x' + '12'.repeat(64) + '1b'; const addr = getAddress('0x' + 'cd'.repeat(20));
+  ok(T.parseSignature(JSON.stringify({ address: addr, signature: sig }, null, 4)).signature === sig && T.parseSignature(`address: ${addr}\nsignature: ${sig}\n`).address === addr, 'signature read from JSON and from plain output');
+  { let threw = false; try { T.parseSignature(JSON.stringify({ address: addr, signature: sig.slice(0, -2) })); } catch { threw = true; } ok(threw, 'a signature of the wrong length is refused'); }
+  ok(T.parseAddress(JSON.stringify(addr)) === addr, 'address read from JSON');
+  const s7 = T.modelOf({ internal_model: 'T3W1', model: 'Safe 7', major_version: 2, minor_version: 13, patch_version: 2 }), one = T.modelOf({ model: '1' }), mt = T.modelOf({ internal_model: 'T2T1' });
+  ok(s7.name === 'Safe 7' && s7.dataDigest && s7.firmware === '2.13.2' && one.one && !one.dataDigest && mt.name === 'Model T' && !mt.dataDigest, 'models: Safe 7 shows a data digest, Model T does not, Model One is told apart');
+  ok(/Quit Trezor Suite/.test(T.explain('Failed to connect: DeviceIsBusy (<usb1.USBDevice bus 1>)')) && /Quit Trezor Suite/.test(T.explain('LIBUSB_ERROR_ACCESS')), 'a busy device is put as: quit Trezor Suite');
+  ok(/no Trezor found/.test(T.explain('Error: No Trezor device found')) && /rejected on the Trezor/.test(T.explain('Error: ActionCancelled: Cancelled')) && /different message hash/.test(T.explain('Error: DataError: Message hash mismatch'))
+    && /data\.trezor\.io/.test(T.explain('requests.exceptions.ConnectionError: HTTPSConnectionPool(host=\'data.trezor.io\')')) && T.explain('something else') === null, 'other failures in words; an unknown one is left as trezorctl said it');
+  const hex = (s) => '0x' + Buffer.from(s, 'utf8').toString('hex');
+  ok(T.messageText(hex('Sign in to example.org')) === 'Sign in to example.org' && T.messageText('0xff00') === null && T.messageText(hex('e\u0301')) === null && T.messageText(hex('a\0b')) === null, 'messages: plain text passes; bytes trezorctl would change or cannot pass are refused');
+  ok(/digest at the end/.test(T.txNote({ ...b0, data: '0x12345678' }, s7)) && /pages the data in hex/.test(T.txNote({ ...b0, data: '0x12345678' }, mt)) && /recipient, amount and maximum fee/.test(T.txNote(b0, s7))
+    && /token transfer/.test(T.txNote({ ...b0, data: '0xa9059cbb' + '00'.repeat(64) }, s7)) && /EIP-712 domain hash/.test(T.typedNote(one)) && /Confirm message hash/.test(T.typedNote(s7, { messageHash: true })), 'what to compare follows the model');
+  // The helper that adds the message hash: it must load with the installed trezorlib. --version reaches no device.
+  const real = T.which(); const py = real && T.pythonOf(real);
+  if (py) { const r = spawnSync(py, T.helperArgs('0x' + '00'.repeat(32), ['--version']), { encoding: 'utf8' }); ok(r.status === 0 && /\d+\.\d+/.test(r.stdout), `message-hash helper loads with the installed trezorlib (${r.stdout.trim()})`);
+    // With the library's signing function stubbed, the call trezorctl makes must carry the hash.
+    const code = 'import trezorlib.ethereum as E\nE.sign_typed_data = lambda *a, **k: k\n' + T.HASH_HELPER.replace(/from trezorlib\.cli\.trezorctl import cli\nsys\.exit\(cli\(\)\)$/, 'from trezorlib.cli import ethereum as C\nprint(C.ethereum.sign_typed_data(None, [], {})["show_message_hash"].hex())');
+    const h = spawnSync(py, ['-I', '-c', code, 'ab'.repeat(32)], { encoding: 'utf8' });
+    ok(h.stdout.trim() === 'ab'.repeat(32), 'the helper hands the message hash to the call trezorctl makes'); }
+  else console.log('  (skipped: no Python trezorctl installed for the helper check)');
+
+  // The whole flow through csign, with stand-ins. trezorctl, pgrep and cast's --trezor never reach a device.
+  const work = mkdtempSync(join(tmpdir(), 'cs-trezor-')); const log = join(work, 'log');
+  const castPath = execFileSync('sh', ['-c', 'command -v cast'], { encoding: 'utf8' }).trim();
+  const bin = join(work, 'bin'), bare = join(work, 'bare'); mkdirSync(bin); mkdirSync(bare);
+  const put = (f, text) => { writeFileSync(f, text); chmodSync(f, 0o755); };
+  put(join(bin, 'trezorctl'), `#!${process.execPath}
+const fs = require('fs'); const a = process.argv.slice(2), e = process.env;
+fs.appendFileSync(e.FAKE_LOG, JSON.stringify({ a, sid: e.TREZOR_SESSION_ID || null }) + '\\n');
+if (a[0] === '--version') { console.log('trezorctl, version 0.20.2'); process.exit(0); }
+if (e.FAKE_MODE === 'busy') { console.log('Failed to connect: DeviceIsBusy (<usb1.USBDevice>)'); process.exit(1); }
+const out = (v) => console.log(JSON.stringify(v, null, 4));
+if (a.includes('get-session')) out('c2Vzc2lvbg==');
+else if (a.includes('get-features')) out({ internal_model: e.FAKE_MODEL || 'T3W1', major_version: 2, minor_version: 13, patch_version: 2 });
+else if (a.includes('get-address')) out(e.FAKE_ADDRESS);
+else if (a.includes('sign-tx')) { console.error('Please confirm action on your Trezor device.'); out('Signed raw transaction:\\n' + e.FAKE_SIGNED); }
+else if (a.some((x) => x.startsWith('sign-typed-data'))) out({ address: e.FAKE_ADDRESS, signature: e.FAKE_SIG });
+else process.exit(2);
+`);
+  for (const d of [bin, bare]) {
+    put(join(d, 'pgrep'), '#!/bin/sh\n[ -n "$FAKE_SUITE" ]\n');
+    put(join(d, 'cast'), `#!/bin/sh\nfor a in "$@"; do if [ "$a" = "--trezor" ]; then echo "cast $*" >> "$FAKE_LOG"; echo "no Trezor here" >&2; exit 1; fi; done\nexec "${castPath}" "$@"\n`);
+  }
+  const home = join(work, 'home'); mkdirSync(join(home, 'bundles'), { recursive: true });
+  const csign = fileURLToPath(new URL('../cli/csign.mjs', import.meta.url));
+  const run = (rec, env = {}, extra = []) => {
+    writeFileSync(join(home, 'bundles', rec.id + '.json'), JSON.stringify(rec)); writeFileSync(log, '');
+    const r = spawnSync(process.execPath, [csign, 'sign', rec.id, '--trezor', '--no-publish', ...extra], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COUNTERSIGN_HOME: home, FAKE_LOG: log, FAKE_SUITE: '', ...env } });
+    const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => (l.startsWith('{') ? JSON.parse(l) : { cast: l }));
+    const after = JSON.parse(readFileSync(join(home, 'bundles', rec.id + '.json'), 'utf8'));
+    return { ...r, calls, kept: !!after.signed };
+  };
+  // A Safe owner signature: offline from end to end (no node is asked anything).
+  const other = privateKeyToAccount(generatePrivateKey());
+  const safe = getAddress('0x' + '5a'.repeat(20)); const Z = '0x0000000000000000000000000000000000000000';
+  const st = { to, value: '1000', data: '0x', operation: 0, safeTxGas: '0', baseGas: '0', gasPrice: '0', gasToken: Z, refundReceiver: Z, nonce: '7' };
+  const hs = C.safeHashes(8453, safe, st);
+  const safeRec = () => ({ id: hs.safeTxHash.slice(2, 14), hash: hs.safeTxHash, bundle: { v: 1, kind: 'safe-sign', chainId: 8453, safe, signer: null, safeTx: st }, local: { chain: 'base', wallet: {} } });
+  const keyA = generatePrivateKey(), keyB = generatePrivateKey(); const A = privateKeyToAccount(keyA);
+  const sA = await sign({ hash: hs.safeTxHash, privateKey: keyA, to: 'hex' }), sB = await sign({ hash: hs.safeTxHash, privateKey: keyB, to: 'hex' });
+  const recA = () => { const r = safeRec(); r.bundle.signer = A.address; return r; };
+  {
+    const r = run(recA(), { FAKE_ADDRESS: A.address, FAKE_SIG: sA });
+    const signCall = r.calls.find((c) => c.a?.includes('sign-typed-data'));
+    ok(r.status === 0 && r.kept && /from the expected owner/.test(r.stdout) && signCall?.a.slice(0, 5).join(' ') === `-j ethereum sign-typed-data -n ${P0}` && signCall.sid === 'c2Vzc2lvbg==', 'Safe owner signature: session, address check, typed data signed, signature checked and kept');
+    ok(r.calls.findIndex((c) => c.a?.includes('get-address')) < r.calls.indexOf(signCall) && /domain fields/.test(r.stdout), 'the address is read before the device is asked to sign; the note says what the Trezor shows');
+  }
+  {
+    const r = run(recA(), { FAKE_ADDRESS: A.address, FAKE_SIG: sB });
+    ok(r.status === 1 && !r.kept && /not from the expected owner/.test(r.stderr), 'a signature from another key is refused and not kept');
+  }
+  {
+    const r = run(recA(), { FAKE_ADDRESS: A.address, FAKE_SIG: sA, FAKE_MODEL: 'T1B1' });
+    const c = r.calls.find((x) => x.a?.includes('sign-typed-data-hash'));
+    ok(r.status === 0 && r.kept && c && c.a.at(-2) === hs.domainHash && c.a.at(-1) === hs.messageHash && /EIP-712 domain hash/.test(r.stdout), 'Model One: signs by the domain and message hashes, which equal the verifier\'s');
+  }
+  {
+    const r = run(recA(), { FAKE_ADDRESS: other.address, FAKE_SIG: sA });
+    ok(r.status === 1 && !r.kept && /Wrong account, path or passphrase wallet/.test(r.stderr) && !r.calls.some((c) => c.a?.some((x) => x.startsWith('sign'))), 'a Trezor with another address at the path is refused before anything is signed');
+  }
+  {
+    const r = run(recA(), { FAKE_MODE: 'busy' });
+    ok(r.status === 1 && !r.kept && /Quit Trezor Suite/.test(r.stderr), 'a busy Trezor: told to quit Trezor Suite');
+    const s = run(recA(), { FAKE_SUITE: '1', FAKE_ADDRESS: A.address, FAKE_SIG: sA });
+    ok(s.status === 1 && !s.kept && /Trezor Suite is open/.test(s.stderr) && !s.calls.some((c) => c.a && c.a[0] !== '--version'), 'Trezor Suite running: stopped before the device is touched');
+  }
+  {
+    // No trezorctl on the PATH: the note, then cast (here a stand-in that refuses).
+    writeFileSync(join(home, 'bundles', recA().id + '.json'), JSON.stringify(recA())); writeFileSync(log, '');
+    const r = spawnSync(process.execPath, [csign, 'sign', recA().id, '--trezor', '--no-publish'], { encoding: 'utf8', env: { ...process.env, PATH: `${bare}:/usr/bin:/bin`, COUNTERSIGN_HOME: home, FAKE_LOG: log } });
+    ok(/trezorctl is not installed/.test(r.stdout) && /cast wallet sign --trezor/.test(readFileSync(log, 'utf8')) && r.status === 1, 'without trezorctl: a plain note, then cast');
+  }
+  // A transaction: the nonce is read from Base (a fresh key has nonce 0), the rest is offline.
+  {
+    const key = generatePrivateKey(), acct = privateKeyToAccount(key);
+    const b = { v: 1, kind: 'tx', chainId: 8453, from: acct.address, ...b0, data: '0x' };
+    const txRec = () => ({ id: createHash('sha256').update(acct.address).digest('hex').slice(0, 12), hash: '0x' + '00'.repeat(32), bundle: b, local: { chain: 'base', wallet: {} } });
+    const fields = { type: 'eip1559', chainId: 8453, nonce: 0, to, value: 1n, gas: 21000n, maxFeePerGas: 100000000n, maxPriorityFeePerGas: 1000000n };
+    const right = await acct.signTransaction(fields), wrongValue = await acct.signTransaction({ ...fields, value: 2n });
+    let r = run(txRec(), { FAKE_ADDRESS: acct.address, FAKE_SIGNED: right });
+    if (/nonce|no answer|could not|fetch failed/i.test(r.stderr) && !r.calls.length) { unread++; ok(false, `transaction through trezorctl: the nonce read failed (${r.stderr.trim().split('\n').pop()})`); }
+    else {
+      const c = r.calls.find((x) => x.a?.includes('sign-tx'));
+      ok(r.status === 0 && r.kept && /field by field/.test(r.stdout) && c && JSON.stringify(c.a) === JSON.stringify(T.signTxArgs(b, P0)), 'transaction: sign-tx with the staged fields; the result equals the staged transaction and is kept');
+      r = run(txRec(), { FAKE_ADDRESS: acct.address, FAKE_SIGNED: wrongValue });
+      ok(r.status === 1 && !r.kept && /differs from the staged one/.test(r.stderr), 'a signed transaction that differs from the staged one is refused and not kept');
+      r = run(txRec(), { FAKE_ADDRESS: acct.address, FAKE_SIGNED: await privateKeyToAccount(generatePrivateKey()).signTransaction(fields) });
+      ok(r.status === 1 && !r.kept && /differs from the staged one/.test(r.stderr), 'a transaction signed by another key is refused and not kept');
+    }
+  }
+}
 if (unread) console.log(`\n${unread} read${unread === 1 ? '' : 's'} got no answer from any public node. Those failures come from the network: run the tests again.`);
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
