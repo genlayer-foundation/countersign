@@ -284,8 +284,9 @@ function renderOffchain(b, out) {
   const chainName = id === undefined ? null : C.CHAINS[id] ? C.CHAINS[id].name : `chain ${id}`;
   const del = kind === 'typed-data' && C.safeDelegate(b.typed);
   out.append(el('h1', '', kind === 'message' ? 'A signature on a message' : kind === 'safe-message' ? `A Safe message signature, ${chainName}` : del ? `A Safe delegate signature, ${chainName}` : `A signature on typed data${chainName ? ', ' + chainName : ''}`));
-  if (kind === 'typed-data' && id === undefined) out.append(el('p', 'note bad', 'The domain names no chain, so this signature is not tied to one.'));
+  if (kind === 'typed-data' && id === undefined) out.append(el('p', 'note bad', 'The domain names no chain, so this signature is valid on every chain.'));
   else if (id !== undefined && !C.CHAINS[id]) out.append(el('p', 'note bad', 'This page does not know that chain. The hashes below are still correct for the data shown.'));
+  if (kind === 'typed-data' && b.typed.domain.verifyingContract === undefined) out.append(el('p', 'note bad', 'The domain names no contract, so this signature is not tied to one contract.'));
   const facts = el('section', 'facts');
   if (sm) facts.append(addressRow(C.checksum(b.safe), 'Safe'));
   facts.append(addressRow(signer, sm ? 'Signing as owner' : 'Signing as')); out.append(facts);
@@ -427,8 +428,9 @@ async function render(b) {
         } catch (e) { if (live()) { say.textContent = 'The Safe\'s nonce could not be read (' + e.message + '), so the Safe transaction hash is not shown.'; say.className = 'note bad'; } }
       })();
     }
-    toSign.push(hashBlock('Transaction hash to sign', C.txSigningHash(b), 'If the device shows a transaction hash, it must be this one; reject if a single group differs. If it shows no hash, it confirms only what it shows itself, and nothing else on this page. A Trezor shows none.'));
-    if (b.data !== '0x') toSign.push(hashBlock('Data digest (ERC-8213)', C.calldataDigest(b.data), 'Shown by Trezor Safe 5 and 7 under "View data and hash". Not on the Ledger.', 1));
+    const setCode = C.txType(b) === 4;
+    toSign.push(hashBlock('Transaction hash to sign', C.txSigningHash(b), 'If the device shows a transaction hash, it must be this one; reject if a single group differs. If it shows no hash, it confirms only what it shows itself, and nothing else on this page.' + (setCode ? ' Neither a Ledger nor a Trezor signs a set-code transaction.' : ' A Trezor shows none.')));
+    if (b.data !== '0x') toSign.push(hashBlock('Data digest (ERC-8213)', C.calldataDigest(b.data), setCode ? 'For a signer that shows this digest of the data.' : 'Shown by Trezor Safe 5 and 7 under "View data and hash". Not on the Ledger.', 1));
   }
 
   const done = el('section', 'confirm');

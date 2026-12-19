@@ -673,13 +673,13 @@ csign stage safe-exec --chain <c> --from <addr> [--path ..] <safeTxHash>     exe
 csign stage safe-sign --signer <owner> [--path ..] <request-payload.json>    sign a Safe transaction as an owner
 csign stage typed-data --signer <addr> [--path ..] <typed-data.json>        sign EIP-712 typed data (the JSON eth_signTypedData_v4 takes);
                                                                             the signature is printed and written to a file, not posted
-csign send --chain <c> --from <addr> --to <addr> [..as stage tx..]            stage and sign in one command, for a person at a terminal (not for agents)
-csign show <id> [--frames] [--chunk n] [--ms 220]                            only the QR (or the frames as text), nothing signed;
-                                                                            the code is sized to fit the window unless --chunk is given
-csign sign <id> [--no-publish] [--no-show]                                   one flow: QR on screen while the Ledger waits; signs, checks the result, publishes
 csign stage message --signer <addr> [--path ..] (--text "…" | --file <path> | --hex 0x..)            sign a message (EIP-191, personal_sign)
 csign stage safe-message --chain <c> --safe <addr> --signer <owner> [--path ..] (--text "…" | --file <path> | --hex 0x.. | --typed-data <file>)
                                                                             sign a message in a Safe's name as an owner; csign sign posts it to Safe's service
+csign send --chain <c> --from <addr> --to <addr> [..as stage tx..]            stage and sign in one command, for a person at a terminal (not for agents)
+csign show <id> [--frames] [--chunk n] [--ms 220]                            only the QR (or the frames as text), nothing signed;
+                                                                            the code is sized to fit the window unless --chunk is given
+csign sign <id> [--no-publish] [--no-show]                                   one flow: QR on screen while the device waits; signs, checks the result, publishes
 csign sign <id> [--out <file>]                                               for typed data and messages: signs, checks, writes the signature (default next to the record)
 csign publish <id>
 csign list
@@ -697,6 +697,7 @@ With a Ledger, a transaction is sent to the device directly over USB, with Ledge
 when it is a transfer or approval of a listed token, so the device shows token, amount and recipient. --via-cast signs through cast instead.
 With --trezor, signing goes through trezorctl (\`uv tool install trezor\`), which reaches every current Trezor including the Safe 7
 and fetches Trezor's network and token definitions. Quit Trezor Suite first. --via-cast uses cast (older Trezors only).
+Typed data and Safe messages go with the message hash for the Trezor to show; a message must be plain text for trezorctl.
 
 signer, at stage or at sign (default --ledger):  --ledger | --trezor  [--path "m/44'/60'/1'/0/0" | --mnemonic-index n]
    --mnemonic-index n is m/44'/60'/n'/0/0 on a Ledger (Ledger Live account n+1), m/44'/60'/0'/0/n on a Trezor (Trezor Suite "Ethereum #n+1")

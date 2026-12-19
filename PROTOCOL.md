@@ -111,6 +111,7 @@ The inner hash is the EIP-191 hash of `message`, or the EIP-712 signed hash of `
 - A Safe transaction to the Safe itself with value 0, empty data and operation 0 is a rejection: it uses up its nonce so the queued transaction with that nonce cannot run.
 - Typed data shaped exactly like an ERC-2612 `Permit`, DAI's `Permit`, or Uniswap Permit2's `PermitSingle`, `PermitBatch`, `PermitTransferFrom` or `PermitBatchTransferFrom` (Permit2 only under the domain of its contract at `0x000000000022D473030F116dDEE9F6B43aC78BA3`) is described as the right it gives: spender, token by address, amount (or unlimited) and dates. The Permit2 shape under another domain is flagged.
 - For a transaction with data, the ERC-8213 data digest `keccak256(uint256 data length || data)`, which Trezor Safe 5 and 7 show under "View data and hash".
+- Typed data whose domain has no `chainId` is valid on every chain, and with no `verifyingContract` it is not tied to one contract. The verifier says so in one line each.
 
 ## How it crosses: frames
 
