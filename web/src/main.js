@@ -165,10 +165,160 @@ async function tokenList(chainId) {
     return t;
   } catch { return kept(); }
 }
+// What the transaction type adds: a line for a legacy or access-list transaction, and for a set-code transaction
+// (EIP-7702) every authorization, with the account it hands over to contract code, recovered here from its signature.
+async function typeNotes(b) {
+  const t = C.txType(b); const box = el('section', 'facts'); const extra = []; const s = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  if (t === 0) box.append(el('p', 'plain', 'Legacy transaction (type 0), with the chain id in its signature.'));
+  if (t === 1) box.append(el('p', 'plain', 'Access-list transaction (type 1).'));
+  if (b.accessList?.length) box.append(el('p', 'plain', `Access list: ${s(b.accessList.length, 'address')}, ${s(b.accessList.reduce((n, e) => n + e.storageKeys.length, 0), 'storage slot')}. It changes the gas cost, not what the transaction does.`));
+  if (t === 4) {
+    const auths = await C.authorities(b);
+    box.append(el('h2', '', 'Hands accounts over to contract code (EIP-7702)'));
+    box.append(el('p', 'note bad', 'Each account below will run the code at its delegate address whenever it is called, until it is changed again. That code can move everything the account holds. Approve only a delegate you have checked yourself.'));
+    auths.forEach((a, i) => {
+      box.append(el('div', 'idx', `authorization ${i + 1} of ${auths.length}: chain ${a.chainId === '0' ? 'any' : a.chainId}, nonce ${a.nonce}`));
+      if (a.authority) { box.append(addressRow(a.authority, 'Account handed over')); extra.push(a.authority); }
+      box.append(addressRow(a.delegate, 'Code it will run')); extra.push(a.delegate);
+      for (const n of a.notes) box.append(el('p', 'note bad', n));
+    });
+  }
+  return { box: box.childNodes.length ? box : null, extra };
+}
+// Which device shows which hash. A Ledger signs typed data by its two hashes; a Trezor shows the domain fields and
+// can show the message hash; neither shows a transaction hash in the same way (see each block).
+const DOMAIN_LEAD = 'Shown by the Ledger. A Trezor shows the domain fields instead, as above.';
+const MESSAGE_LEAD = 'Shown by the Ledger, and by a Trezor where it shows a message hash. Every group must match.';
 // ref: a hash the device never shows. Drawn smaller, so it is not taken for one to match there.
 function hashBlock(title, hash, lead, ref) {
   const b = el('section', ref ? 'hash ref' : 'hash'); b.append(el('h2', '', title)); if (lead) b.append(el('p', 'lead', lead));
   const grid = el('div', 'hashgrid mono'); C.group4(hash).split(' ').forEach((g) => grid.append(el('span', '', g))); b.append(grid); return b;
+}
+// ---------- typed data ----------
+// Text is signed content, so it is shown, but quoted, with characters that hide or reorder text written as codes.
+const shownText = (s) => JSON.stringify(s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => '\\u{' + c.codePointAt(0).toString(16) + '}');
+const utc = (d, a, b) => d.toISOString().slice(a, b);
+const hourText = (x) => `${utc(x.from, 11, 16)} to ${utc(x.to, 11, 16)} UTC on ${x.from.toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' })}`;
+// One field: name and type, then the value. Structs and lists open into nested boxes; every value is shown in full.
+function typedRow(name, type, v, types, depth, hint) {
+  const r = el('div', 'arg'); r.append(el('span', 'argname', `${name} (${type})`));
+  const arr = /^(.*)\[\d*\]$/.exec(type);
+  if (arr) { if (!v.length) r.append(el('span', 'mono argval', 'empty list')); v.forEach((x, i) => r.append(typedRow(`${name}[${i}]`, arr[1], x, types, depth, hint))); return r; }
+  if (Array.isArray(types[type])) { r.append(typedBox(type, v, types, depth + 1, hint)); return r; }
+  if (type === 'address') r.append(hexEl(C.checksum(v), 'argval'));
+  else if (type === 'string') r.append(el('span', 'mono argval', shownText(v)));
+  else if (type === 'bytes' && v.length > 130) {
+    r.append(el('span', 'mono argval', `${v.slice(0, 66)}… (${(v.length - 2) / 2} bytes)`));
+    const d = el('details'); d.append(el('summary', '', 'All of it')); d.append(el('div', 'mono raw', v)); r.append(d);
+  } else r.append(el('span', 'mono argval', String(v)));
+  const h = hint(name, type, v) || (/^uint(256|128|96)$/.test(type) && v.length > 15 ? `${fmtUnits(v)} if it counts 18 decimals` : '');
+  if (h) r.append(el('span', 'hint', h));
+  return r;
+}
+function typedBox(type, v, types, depth, hint, title) {
+  const box = el('div', 'call'); box.style.setProperty('--d', depth);
+  const head = el('div', 'callhead'); head.append(el('span', 'fn', title || type)); box.append(head);
+  for (const f of types[type]) box.append(typedRow(f.name, f.type, v[f.name], types, depth, hint));
+  return box;
+}
+// Times in permits: unix seconds. Zero, the largest value and dates more than a year out are named for what they mean.
+const fmtTime = (v, zero) => {
+  const n = BigInt(v); if (n === 0n) return zero; if (n >= 2n ** 48n - 1n) return 'no end date (the largest value)';
+  const d = new Date(Number(n) * 1000); const s = d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  return n * 1000n < BigInt(Date.now()) ? `${s}, already passed` : Number(n) * 1000 - Date.now() > 365 * 864e5 ? `${s}, more than a year away: in effect no end` : s;
+};
+const amountText = (x, max) => (x.unlimited ? `an unlimited amount of the token (the largest ${max} value)` : `up to ${x.amount} of the token, counted in its smallest unit (this page does not know its decimals)`);
+// What a permit lets the spender do, in plain words, with the addresses shown in full under their roles.
+function permitWhat(p, signer, what) {
+  const row = (role, a) => { const r = el('div', 'arg'); r.append(el('span', 'argname', role), hexEl(a, 'argval')); return r; };
+  if (p.lookalike) { what.append(el('p', 'note bad', `Shaped like a Permit2 permit, but its domain is not Permit2's contract (${C.PERMIT2}). What it allows depends on the contract named in the domain.`)); return; }
+  const box = el('div', 'call'); box.style.setProperty('--d', 0);
+  if (p.kind === 'erc2612' || p.kind === 'dai') {
+    const amount = p.kind === 'dai' ? (p.allowed ? 'an unlimited amount of the token' : null) : amountText(p, 'uint256');
+    box.append(el('p', '', amount ? `Lets the spender move ${amount}, from the owner. The allowance has no end date; this signature can be used to set it ${p.kind === 'dai' ? (BigInt(p.expiry) === 0n ? 'at any time (expiry 0: no end date)' : 'until ' + fmtTime(p.expiry)) : 'until ' + fmtTime(p.deadline, '1970-01-01, already passed: the token will refuse it')}.`
+      : `Removes the spender's allowance on the token. This signature can be used until ${BigInt(p.expiry) === 0n ? 'any time (expiry 0: no end date)' : fmtTime(p.expiry)}.`));
+    box.append(row('Spender', p.spender), row('Token (the contract named in the domain)', p.token), row('Owner', p.owner));
+    if (p.owner !== signer) box.append(el('p', 'note bad', 'The owner is not the signer, so the token will refuse this permit.'));
+  } else {
+    const allow = p.kind === 'permit2-allowance';
+    box.append(el('p', '', allow ? `Lets the spender move tokens from the signer through Permit2, for each token below up to the amount and until the date given. This signature can be used until ${fmtTime(p.deadline, '1970-01-01, already passed')}.`
+      : `Lets the spender take, once, up to the amount of each token below from the signer through Permit2, and send it where the spender chooses. This signature can be used until ${fmtTime(p.deadline, '1970-01-01, already passed')}.`));
+    box.append(row('Spender', p.spender));
+    p.items.forEach((x, i) => { box.append(row(p.items.length > 1 ? `Token ${i + 1}` : 'Token', x.token)); box.append(el('div', 'hint', `${amountText(x, allow ? 'uint160' : 'uint256').replace(/^./, (c) => c.toUpperCase())}.${allow ? ` Until ${fmtTime(x.expiration, 'the end of the block it is used in (expiration 0)')}.` : ''}`)); });
+  }
+  box.append(el('div', 'src', 'Recognised by its exact shape. The token is named by address only.')); what.append(box);
+}
+// The typed data part of the page: what it does, the domain and the message in full, and the addresses inside.
+function typedWhat(t, signer, what) {
+  const del = C.safeDelegate(t); const p = !del && C.permitOf(t); const chainName = (id) => (C.CHAINS[id] ? C.CHAINS[id].name : `chain ${id}`);
+  if (del) {
+    what.append(el('p', 'plain', `Lets Safe's service for ${chainName(del.chainId)} add this address as a delegate of the signer, or remove it. The signature carries the time code for ${hourText(del)}.`));
+    what.append(hexEl(del.delegate, 'big'));
+  } else if (p) permitWhat(p, signer, what);
+  else what.append(el('p', 'plain', 'A signature on the data below. This page shows every field. It cannot tell what the contract or service that receives the signature does with it.'));
+  const hint = (name, type, v) => (name === 'chainId' && type === 'uint256' ? (C.CHAINS[v] ? C.CHAINS[v].name : 'a chain this page does not know') : del && name === 'totp' ? hourText(del) : '');
+  what.append(typedBox('EIP712Domain', t.domain, t.types, 0, hint, 'Domain'), typedBox(t.primaryType, t.message, t.types, 0, hint));
+  const found = []; const walk = (type, v, path) => {
+    const arr = /^(.*)\[\d*\]$/.exec(type);
+    if (arr) v.forEach((x, i) => walk(arr[1], x, `${path}[${i}]`));
+    else if (Array.isArray(t.types[type])) t.types[type].forEach((f) => walk(f.type, v[f.name], `${path}.${f.name}`));
+    else if (type === 'address' && !found.some((a) => a.address === C.checksum(v))) found.push({ role: path, address: C.checksum(v) });
+  };
+  walk('EIP712Domain', t.domain, 'domain'); walk(t.primaryType, t.message, 'message');
+  return found;
+}
+// A message as text when it is plain text, else as hex, and which one it is.
+function messageWhat(hex, what) {
+  const text = C.messageText(hex); const box = el('div', 'call'); box.style.setProperty('--d', 0);
+  box.append(el('div', 'callhead', text !== null ? 'Message, as text' : 'Message, as hex'));
+  box.append(el('div', 'mono msg', text !== null ? text : hex));
+  box.append(el('div', 'src', text !== null ? `${(hex.length - 2) / 2} bytes of UTF-8 text with no hidden characters. Line breaks are shown as they are.` : `${(hex.length - 2) / 2} bytes that are not plain text (not UTF-8, or holding control or hidden characters), so they are shown as hex.`));
+  what.append(box);
+}
+// Signatures that are not transactions: typed data, a message, a Safe message. Nothing to look up: drawn once.
+function renderOffchain(b, out) {
+  const kind = b.kind; const signer = C.checksum(b.signer);
+  const sm = kind === 'safe-message' ? C.safeMessageHashes(b) : null;
+  const h = kind === 'typed-data' ? C.typedHashes(b.typed) : sm;
+  const id = kind === 'typed-data' ? b.typed.domain.chainId : kind === 'safe-message' ? String(b.chainId) : undefined;
+  const chainName = id === undefined ? null : C.CHAINS[id] ? C.CHAINS[id].name : `chain ${id}`;
+  const del = kind === 'typed-data' && C.safeDelegate(b.typed);
+  out.append(el('h1', '', kind === 'message' ? 'A signature on a message' : kind === 'safe-message' ? `A Safe message signature, ${chainName}` : del ? `A Safe delegate signature, ${chainName}` : `A signature on typed data${chainName ? ', ' + chainName : ''}`));
+  if (kind === 'typed-data' && id === undefined) out.append(el('p', 'note bad', 'The domain names no chain, so this signature is valid on every chain.'));
+  else if (id !== undefined && !C.CHAINS[id]) out.append(el('p', 'note bad', 'This page does not know that chain. The hashes below are still correct for the data shown.'));
+  if (kind === 'typed-data' && b.typed.domain.verifyingContract === undefined) out.append(el('p', 'note bad', 'The domain names no contract, so this signature is not tied to one contract.'));
+  const facts = el('section', 'facts');
+  if (sm) facts.append(addressRow(C.checksum(b.safe), 'Safe'));
+  facts.append(addressRow(signer, sm ? 'Signing as owner' : 'Signing as')); out.append(facts);
+  const what = el('section', 'what'); what.append(el('h2', '', 'What it does'));
+  let found = [];
+  if (kind === 'message') { what.append(el('p', 'plain', 'Signs this message. Anyone who has the message and the signature can show that the signer signed it.')); messageWhat(b.message, what); }
+  else if (sm) {
+    what.append(el('p', 'plain', `Signs, as an owner, the message below in the Safe's name. Once enough owners have signed, a contract or app that asks the Safe whether it signed (EIP-1271) is told yes.`));
+    if (b.typed) found = typedWhat(b.typed, C.checksum(b.safe), what); else messageWhat(b.message, what);
+  } else found = typedWhat(b.typed, signer, what);
+  out.append(what);
+  const others = found.filter((a) => a.address !== signer && !/^0x0{40}$/.test(a.address));
+  if (others.length && others.length <= 12) { const s = el('section', 'facts'); s.append(el('h2', '', 'Addresses named inside')); others.forEach((a) => s.append(addressRow(a.address, a.role))); out.append(s); }
+  else if (others.length > 12) out.append(hashBlock(`${others.length} addresses named inside`, C.keccak(new TextEncoder().encode(found.map((a) => a.address).join('\n'))), 'Too many to compare by eye. This fingerprint covers every address in order; match it against the list you trust.'));
+  if (kind === 'message') out.append(hashBlock('Message hash (EIP-191)', C.eip191Hash(b.message), 'Devices show the message itself, not this hash. The signature is made over it.', 1));
+  else if (sm) {
+    out.append(hashBlock('Safe message hash', sm.digest, 'Not on the device. It names this message in the Safe app; the signature is made over it.', 1));
+    out.append(hashBlock('Hash of the message inside', sm.inner, b.typed ? 'The signed hash of the typed data above, as the Safe signs it.' : 'The EIP-191 hash of the message above, as the Safe signs it.', 1));
+  } else out.append(hashBlock('Signed hash', h.digest, 'Not on the device. The signature is made over this hash, which follows from the two below.', 1));
+  const done = el('section', 'confirm'); const btn = el('button', 'primary', 'I checked these addresses'); btn.type = 'button';
+  btn.addEventListener('click', () => {
+    const all = seen(); const now = new Date().toISOString();
+    for (const a of [...(sm ? [C.checksum(b.safe)] : []), signer, ...others.slice(0, 12).map((x) => x.address)]) all[a] = { label: all[a]?.label || '', first: all[a]?.first || now, count: (all[a]?.count || 0) + 1 };
+    store.set('cs.seen', all); done.replaceChildren(el('p', 'lead', kind === 'message' ? 'Remembered on this phone. Now compare the message on the device with the one above before approving.' : 'Remembered on this phone. Now match the hashes below on the device before approving.'));
+  });
+  done.append(btn); out.append(done);
+  if (h) out.append(hashBlock('Domain hash', h.domainHash, sm ? 'Shown by the Ledger. A Trezor shows the domain fields instead: the chain and the Safe address above.' : DOMAIN_LEAD), hashBlock('Message hash', h.messageHash, MESSAGE_LEAD));
+  const again = el('section', 'confirm'); const fresh = el('button', 'quiet', 'Start a new transaction'); fresh.type = 'button';
+  fresh.addEventListener('click', () => { $('paste').value = ''; scrollTo(0, 0); startCamera(); });
+  again.append(fresh); out.append(again);
+  status('Read and decoded on this phone.', 'good');
+  out.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 // The page is drawn twice. First at once, from what the page knows by itself: the hash, the addresses and the
 // built-in function names never wait for the network. Then, with lookups on, the part that says what the
@@ -176,6 +326,7 @@ function hashBlock(title, hash, lead, ref) {
 async function render(b) {
   const mine = ++run; const live = () => mine === run;
   const out = $('result'); out.replaceChildren(); out.hidden = false; $('meter').hidden = true;
+  if (['typed-data', 'message', 'safe-message'].includes(b.kind)) return renderOffchain(b, out);
   const chain = C.CHAINS[b.chainId]; const chainName = chain ? chain.name : `chain ${b.chainId} (not known to this page)`;
   const isSign = b.kind === 'safe-sign';
   const target = isSign ? b.safeTx : b;
@@ -210,6 +361,10 @@ async function render(b) {
   const body = (tree, pending, progress) => {
     const box = el('div', 'body'); const what = el('section', 'what'); what.append(el('h2', '', 'What it does')); if (progress) what.append(progress);
     let info = null;
+    // A rejection is an empty Safe transaction to the Safe itself: it uses up the nonce so the queued one cannot run.
+    const inner = isSign ? b.safeTx : tree.inner; const safe = isSign ? b.safe : b.to;
+    if (inner && C.isRejection(safe, inner)) what.append(el('p', 'plain', isSign ? `Rejects Safe transaction nonce ${b.safeTx.nonce}: an empty transaction to the Safe itself that uses up that nonce, so any other transaction with nonce ${b.safeTx.nonce} can no longer run.`
+      : 'Executes a rejection: an empty transaction to the Safe itself that uses up the Safe\'s current nonce (below), so any other transaction with that nonce can no longer run.'));
     if (isCreate) { const c = creationNode(b, created, b.chainId); what.append(c.box); info = c.info; } else what.append(callNode(tree, b.chainId, 0, pending));
     box.append(what);
     if (info) box.append(hashBlock('Code fingerprint', info.codeHash, 'keccak256 of everything this transaction deploys, constructor values included. Compare it with a build you trust.'));
@@ -226,17 +381,20 @@ async function render(b) {
   const first = await read(null);
   if (!live()) return;
   const isExec = !isSign && first.selector === C.EXEC_SELECTOR && first.inner;
-  out.append(el('h1', '', isSign ? `A signature on a Safe transaction, ${chainName}` : isExec ? `Execution of a Safe transaction, ${chainName}` : isCreate ? `A contract creation on ${chainName}` : `A transaction on ${chainName}`));
+  out.append(el('h1', '', isSign ? `A signature on a Safe transaction, ${chainName}` : isExec ? `Execution of a Safe transaction, ${chainName}` : isCreate ? `A contract creation on ${chainName}` : C.txType(b) === 4 ? `A set-code transaction on ${chainName}` : `A transaction on ${chainName}`));
   if (!chain) out.append(el('p', 'note bad', 'This page does not know that chain. The hash below is still correct for the data shown.'));
 
   const facts = el('section', 'facts');
   if (isSign) { facts.append(addressRow(b.safe, 'Safe')); facts.append(addressRow(b.signer, 'Signing as owner')); facts.append(el('p', 'plain', `Safe nonce ${b.safeTx.nonce}`)); }
   else {
     facts.append(addressRow(b.from, 'Sent from')); facts.append(isCreate ? addressRow(created, 'New contract') : addressRow(b.to, isExec ? 'Safe' : 'Sent to'));
-    const fee = BigInt(b.gasLimit) * BigInt(b.maxFeePerGas);
-    facts.append(el('p', 'plain', `Carries ${fmtUnits(b.value)} ${chain?.coin || 'coin'}. Account nonce ${b.nonce}. Network fee at most ${fmtUnits(fee)} ${chain?.coin || ''}.`));
+    const fee = BigInt(b.gasLimit) * BigInt(C.feeCap(b));
+    facts.append(el('p', 'plain', `Carries ${fmtUnits(b.value)} ${chain?.coin || 'coin'}. Account nonce ${b.nonce}. Network fee at most ${fmtUnits(fee)} ${chain?.coin || 'coin'}.`));
   }
   out.append(facts);
+  const kinds = isSign ? { box: null, extra: [] } : await typeNotes(b);
+  if (!live()) return;
+  if (kinds.box) out.append(kinds.box);
 
   // Contracts whose functions the page does not know by itself: each is asked about once.
   const unknown = new Set(); { const walk = (n) => { if (n.source === 'none' && n.selector) unknown.add(n.to); n.children.forEach(walk); }; walk(first); }
@@ -251,9 +409,9 @@ async function render(b) {
   let nonceRead = Promise.resolve();
   if (isSign) {
     const h = C.safeHashes(b.chainId, b.safe, b.safeTx);
-    out.append(hashBlock('Safe transaction hash', h.safeTxHash, 'Not on the Ledger. It names this transaction in the Safe app and in emails.', 1));
-    toSign.push(hashBlock('Domain hash', h.domainHash, 'The Ledger shows two hashes for a Safe signature. Both must match.'));
-    toSign.push(hashBlock('Message hash', h.messageHash));
+    out.append(hashBlock('Safe transaction hash', h.safeTxHash, 'Not on the device. It names this transaction in the Safe app and in emails.', 1));
+    toSign.push(hashBlock('Domain hash', h.domainHash, 'Shown by the Ledger. A Trezor shows the domain fields instead: the chain and the Safe address above.'));
+    toSign.push(hashBlock('Message hash', h.messageHash, MESSAGE_LEAD));
   } else {
     if (isExec) {
       const s = el('section', 'facts'); s.append(el('h2', '', 'The Safe transaction being executed')); out.append(s);
@@ -266,20 +424,22 @@ async function render(b) {
           if (!live()) return;
           say.textContent = `Safe nonce ${nonce}, read from ${r.nodes} node${r.nodes === 1 ? '' : 's'}. ${signers.length} signature${signers.length === 1 ? '' : 's'} attached:`;
           signers.forEach((x) => s.append(x.owner ? addressRow(x.owner, x.kind) : el('p', 'note bad', x.kind)));
-          s.after(hashBlock('Safe transaction hash', h.safeTxHash, 'Not on the Ledger. It should equal the hash the signers approved.', 1));
+          s.after(hashBlock('Safe transaction hash', h.safeTxHash, 'Not on the device. It should equal the hash the signers approved.', 1));
         } catch (e) { if (live()) { say.textContent = 'The Safe\'s nonce could not be read (' + e.message + '), so the Safe transaction hash is not shown.'; say.className = 'note bad'; } }
       })();
     }
-    toSign.push(hashBlock('Transaction hash to sign', C.txSigningHash(b), 'If the Ledger shows a transaction hash, it must be this one; reject if a single group differs. If it shows no hash, it is confirming only the sender and the fee above, and nothing else on this page.'));
+    const setCode = C.txType(b) === 4;
+    toSign.push(hashBlock('Transaction hash to sign', C.txSigningHash(b), 'If the device shows a transaction hash, it must be this one; reject if a single group differs. If it shows no hash, it confirms only what it shows itself, and nothing else on this page.' + (setCode ? ' Neither a Ledger nor a Trezor signs a set-code transaction.' : ' A Trezor shows none.')));
+    if (b.data !== '0x') toSign.push(hashBlock('Data digest (ERC-8213)', C.calldataDigest(b.data), setCode ? 'For a signer that shows this digest of the data.' : 'Shown by Trezor Safe 5 and 7 under "View data and hash". Not on the Ledger.', 1));
   }
 
   const done = el('section', 'confirm');
   const btn = el('button', 'primary', 'I checked these addresses'); btn.type = 'button';
   btn.addEventListener('click', () => {
     const all = seen(); const now = new Date().toISOString();
-    for (const a of [isSign ? b.safe : b.from, isSign ? b.signer : (b.to || created), ...uniq.slice(0, 12).map((x) => x.address)]) all[a] = { label: all[a]?.label || '', first: all[a]?.first || now, count: (all[a]?.count || 0) + 1 };
+    for (const a of [isSign ? b.safe : b.from, isSign ? b.signer : (b.to || created), ...uniq.slice(0, 12).map((x) => x.address), ...kinds.extra]) all[a] = { label: all[a]?.label || '', first: all[a]?.first || now, count: (all[a]?.count || 0) + 1 };
     store.set('cs.seen', all);
-    done.replaceChildren(el('p', 'lead', `Remembered on this phone. Now match the ${isSign ? 'hashes' : 'hash'} below on the Ledger before approving.`));
+    done.replaceChildren(el('p', 'lead', `Remembered on this phone. Now match the ${isSign ? 'hashes' : 'hash'} below on the device before approving.`));
   });
   done.append(btn); out.append(done, ...toSign);
   const again = el('section', 'confirm'); const fresh = el('button', 'quiet', 'Start a new transaction'); fresh.type = 'button';

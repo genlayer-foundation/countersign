@@ -58,16 +58,28 @@ function need(cond, msg) { if (!cond) throw new Error('bundle: ' + msg); }
 export function validateBundle(b) {
   need(b && typeof b === 'object', 'not an object');
   need(b.v === 1, 'unknown version');
-  need(Number.isSafeInteger(b.chainId) && b.chainId > 0, 'chainId');
-  const allowed = { tx: ['v', 'kind', 'chainId', 'from', 'to', 'value', 'data', 'nonce', 'gasLimit', 'maxFeePerGas', 'maxPriorityFeePerGas'],
-    'safe-sign': ['v', 'kind', 'chainId', 'safe', 'signer', 'safeTx'] }[b.kind];
+  const allowed = { tx: ['v', 'kind', 'chainId', 'from', 'to', 'value', 'data', 'nonce', 'gasLimit', 'maxFeePerGas', 'maxPriorityFeePerGas', 'type', 'gasPrice', 'accessList', 'authorizationList'],
+    'safe-sign': ['v', 'kind', 'chainId', 'safe', 'signer', 'safeTx'], 'typed-data': ['v', 'kind', 'signer', 'typed'], message: ['v', 'kind', 'signer', 'message'],
+    'safe-message': ['v', 'kind', 'chainId', 'safe', 'signer', b.typed === undefined ? 'message' : 'typed'] }[b.kind];
   need(allowed, 'unknown kind');
   // Unknown fields are refused, so no free text can ride along with the transaction.
   for (const k of Object.keys(b)) need(allowed.includes(k), 'unexpected field ' + k);
+  // Typed data names its chain inside its domain, if at all.
+  if (b.kind === 'typed-data') { need(ADDR.test(b.signer), 'signer'); validateTyped(b.typed); return b; }
+  // A message is carried as hex, whatever it holds, so what is signed is exact to the byte.
+  const msgOk = (m) => need(typeof m === 'string' && HEX.test(m) && m.length > 2 && m.length <= 2 + 2 * 16384, 'message: non-empty hex, at most 16384 bytes');
+  if (b.kind === 'message') { need(ADDR.test(b.signer), 'signer'); msgOk(b.message); return b; }
+  need(Number.isSafeInteger(b.chainId) && b.chainId > 0, 'chainId');
+  if (b.kind === 'safe-message') { // exactly one inner message: text as hex, or typed data
+    need(ADDR.test(b.safe) && ADDR.test(b.signer), 'safe/signer');
+    if (b.typed === undefined) msgOk(b.message); else validateTyped(b.typed);
+    return b;
+  }
   if (b.kind === 'tx') {
     // to === null is a contract creation: no recipient, the data is the code to deploy.
     need(ADDR.test(b.from) && (b.to === null || ADDR.test(b.to)), 'from/to');
-    for (const k of ['value', 'nonce', 'gasLimit', 'maxFeePerGas', 'maxPriorityFeePerGas']) need(typeof b[k] === 'string' && DEC.test(b[k]), k);
+    for (const k of ['value', 'nonce', 'gasLimit']) need(typeof b[k] === 'string' && DEC.test(b[k]), k);
+    validateTxType(b);
     need(typeof b.data === 'string' && HEX.test(b.data), 'data');
     if (b.to === null) need(b.data.length > 2, 'a contract creation needs code');
   } else {
@@ -83,9 +95,64 @@ export function validateBundle(b) {
   return b;
 }
 
+// Transaction types. A bundle without `type` is EIP-1559 (type 2), as every bundle was before types were added.
+// 0: legacy with the chain id in the signature (EIP-155); 1: access list (EIP-2930); 4: set code (EIP-7702).
+const TX_FEES = { 0: ['gasPrice'], 1: ['gasPrice'], 2: ['maxFeePerGas', 'maxPriorityFeePerGas'], 4: ['maxFeePerGas', 'maxPriorityFeePerGas'] };
+export const txType = (b) => (b.type === undefined ? 2 : b.type);
+export const feeCap = (b) => b.maxFeePerGas ?? b.gasPrice; // the most a unit of gas can cost
+const W32 = /^0x[0-9a-fA-F]{64}$/;
+const exactly = (o, keys) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => k in o);
+function validateTxType(b) {
+  const t = txType(b); need([0, 1, 2, 4].includes(t), 'unknown transaction type');
+  for (const k of ['gasPrice', 'maxFeePerGas', 'maxPriorityFeePerGas']) need(TX_FEES[t].includes(k) === (k in b), `${k} does not fit type ${t}`);
+  for (const k of TX_FEES[t]) need(typeof b[k] === 'string' && DEC.test(b[k]), k);
+  need(t === 0 ? !('accessList' in b) : t === 1 ? 'accessList' in b : true, `accessList does not fit type ${t}`);
+  if ('accessList' in b) need(Array.isArray(b.accessList) && b.accessList.length <= 1000 && b.accessList.every((e) => exactly(e, ['address', 'storageKeys']) && ADDR.test(e.address) &&
+    Array.isArray(e.storageKeys) && e.storageKeys.length <= 1000 && e.storageKeys.every((k) => typeof k === 'string' && W32.test(k))), 'accessList');
+  need((t === 4) === ('authorizationList' in b), `authorizationList does not fit type ${t}`);
+  if (t === 4) {
+    need(b.to !== null, 'a set-code transaction cannot create a contract');
+    need(Array.isArray(b.authorizationList) && b.authorizationList.length >= 1 && b.authorizationList.length <= 100 && b.authorizationList.every((a) => exactly(a, ['chainId', 'address', 'nonce', 'yParity', 'r', 's']) &&
+      typeof a.chainId === 'string' && DEC.test(a.chainId) && typeof a.nonce === 'string' && DEC.test(a.nonce) && ADDR.test(a.address) && (a.yParity === 0 || a.yParity === 1) &&
+      typeof a.r === 'string' && W32.test(a.r) && typeof a.s === 'string' && W32.test(a.s)), 'authorizationList');
+  }
+}
+
 // ---------- hashes ----------
+const accessListRlp = (l) => (l || []).map((e) => [hexToBytes(e.address), e.storageKeys.map(hexToBytes)]);
+const authRlp = (a) => [uintBytes(a.chainId), hexToBytes(a.address), uintBytes(a.nonce)];
+// Signing hash of a type 0, 1 or 4 transaction, or a type 2 one with an access list.
+function typedSigningHash(b, t) {
+  const to = b.to === null ? new Uint8Array(0) : hexToBytes(b.to);
+  const tail = [uintBytes(b.gasLimit), to, uintBytes(b.value), hexToBytes(b.data)];
+  if (t === 0) return keccak(rlp([uintBytes(b.nonce), uintBytes(b.gasPrice), ...tail, uintBytes(b.chainId), new Uint8Array(0), new Uint8Array(0)]));
+  if (t === 1) return keccak(concat(Uint8Array.of(1), rlp([uintBytes(b.chainId), uintBytes(b.nonce), uintBytes(b.gasPrice), ...tail, accessListRlp(b.accessList)])));
+  const fields = [uintBytes(b.chainId), uintBytes(b.nonce), uintBytes(b.maxPriorityFeePerGas), uintBytes(b.maxFeePerGas), ...tail, accessListRlp(b.accessList)];
+  if (t === 4) fields.push(b.authorizationList.map((a) => [...authRlp(a), uintBytes(a.yParity), uintBytes(a.r), uintBytes(a.s)]));
+  return keccak(concat(Uint8Array.of(t), rlp(fields)));
+}
+// EIP-7702: who signed each authorization, recovered from keccak256(0x05 || rlp([chainId, address, nonce])), and what
+// the chain will make of it. An authorization the chain skips changes nothing, but it still says what its signer meant.
+const HALF_N = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n;
+export async function authorities(b) {
+  const out = [];
+  for (const a of b.authorizationList || []) {
+    const x = { chainId: a.chainId, delegate: getAddress(a.address), nonce: a.nonce, authority: null, notes: [] };
+    if (BigInt(a.s) > HALF_N) x.notes.push('Its signature is not in the form the chain accepts (high s): the chain skips it.');
+    else try { x.authority = await recoverAddress({ hash: keccak(concat(Uint8Array.of(5), rlp(authRlp(a)))), signature: { r: a.r, s: a.s, yParity: a.yParity } }); }
+    catch { x.notes.push('No signer can be recovered from it: the chain skips it.'); }
+    if (BigInt(a.nonce) >= 2n ** 64n) x.notes.push('Its nonce is too large: the chain skips it.');
+    if (a.chainId === '0') x.notes.push('Valid on every chain, not only this one.');
+    else if (a.chainId !== String(b.chainId)) x.notes.push(`Made for chain ${a.chainId}, not this one: the chain skips it here.`);
+    if (/^0x0{40}$/.test(a.address)) x.notes.push('The delegate is the zero address: this removes the account\'s code and makes it a plain account again.');
+    if (x.authority && x.authority === getAddress(b.from) && BigInt(a.nonce) !== BigInt(b.nonce) + 1n) x.notes.push(`The authority is the sender, so its nonce must be ${BigInt(b.nonce) + 1n}: the chain skips it.`);
+    out.push(x);
+  }
+  return out;
+}
 // EIP-1559 signing hash: keccak256(0x02 || rlp([chainId, nonce, tip, maxFee, gas, to, value, data, accessList]))
 export function txSigningHash(b) {
+  const t = txType(b); if (t !== 2 || (b.accessList && b.accessList.length)) return typedSigningHash(b, t);
   const body = rlp([uintBytes(b.chainId), uintBytes(b.nonce), uintBytes(b.maxPriorityFeePerGas), uintBytes(b.maxFeePerGas),
     uintBytes(b.gasLimit), b.to === null ? new Uint8Array(0) : hexToBytes(b.to), uintBytes(b.value), hexToBytes(b.data), []]);
   return keccak(concat(Uint8Array.of(2), body));
@@ -96,6 +163,7 @@ export const createdAddress = (from, nonce) => getAddress('0x' + keccak(rlp([hex
 // the Solidity compiler's end marker (…64736f6c6343 <version> 0033), which is where constructor arguments sit.
 // args is null when no marker is found or what follows is not whole 32-byte values.
 export const addressOf = (word) => getAddress('0x' + word.slice(24)); // low 20 bytes of a 32-byte value
+export const checksum = (a) => getAddress(a);
 export function creationInfo(data) {
   const h = strip(data).toLowerCase(); const info = { size: h.length / 2, codeHash: keccak(data), args: null };
   const m = [...h.matchAll(/64736f6c6343[0-9a-f]{6}0033/g)].pop();
@@ -111,6 +179,157 @@ export function safeHashes(chainId, safe, s) {
   const safeTxHash = keccak('0x1901' + strip(domainHash) + strip(messageHash));
   return { domainHash, messageHash, safeTxHash };
 }
+// ---------- EIP-712 typed data ----------
+// The bundle carries {types, primaryType, domain, message} in the one form the staging side writes: numbers as
+// decimal strings, bytes as hex. Anything else, and any type, field or value the hash does not use, is refused.
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k); // so a type named "constructor" finds nothing inherited
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const NAME = /^[A-Za-z_$][\w$]*$/;
+export const DOMAIN_FIELDS = [['name', 'string'], ['version', 'string'], ['chainId', 'uint256'], ['verifyingContract', 'address'], ['salt', 'bytes32']];
+// For an atomic type: its size (bytesN, uintN, intN) or 0; for a struct name: -1. Throws on a near miss such as uint7.
+function atomSize(t) {
+  if (['bool', 'address', 'string', 'bytes'].includes(t)) return 0;
+  const m = /^(bytes|u?int)(\d*)$/.exec(t); if (!m) return -1;
+  const n = +m[2]; const ok = m[2] === String(n) && (m[1] === 'bytes' ? n >= 1 && n <= 32 : n >= 8 && n <= 256 && n % 8 === 0);
+  need(ok, `typed data: ${t} is not a type`); return n;
+}
+const arrayOf = (t) => /^(.*)\[([1-9]\d*)?\]$/.exec(t);
+const baseType = (t) => t.replace(/(\[\d*\])+$/, '');
+function typeDeps(name, types, acc = new Set()) {
+  if (!acc.has(name)) { acc.add(name); for (const f of types[name]) { const b = baseType(f.type); if (atomSize(b) < 0) typeDeps(b, types, acc); } }
+  return acc;
+}
+export function validateTyped(t) {
+  need(isObj(t) && Object.keys(t).length === 4 && ['types', 'primaryType', 'domain', 'message'].every((k) => own(t, k)), 'typed data: exactly types, primaryType, domain, message');
+  const { types } = t; need(isObj(types) && own(types, 'EIP712Domain'), 'typed data: types with EIP712Domain');
+  for (const [name, fs] of Object.entries(types)) {
+    need(NAME.test(name) && atomSize(name) < 0 && Array.isArray(fs) && fs.length, 'typed data: type ' + name);
+    const names = new Set();
+    for (const f of fs) {
+      need(isObj(f) && Object.keys(f).length === 2 && typeof f.name === 'string' && typeof f.type === 'string' && NAME.test(f.name) && !names.has(f.name), `typed data: a field of ${name}`);
+      names.add(f.name);
+      need(/^[A-Za-z_$][\w$]*(\[([1-9]\d*)?\])*$/.test(f.type), `typed data: field type ${f.type}`);
+      const b = baseType(f.type); need(atomSize(b) >= 0 || (own(types, b) && b !== 'EIP712Domain'), `typed data: ${b} is not defined`);
+    }
+  }
+  // The domain type in the standard order: signers build it in that order, whatever the bundle says.
+  let at = 0;
+  for (const f of types.EIP712Domain) { const i = DOMAIN_FIELDS.findIndex(([n, ty]) => n === f.name && ty === f.type); need(i >= at, 'typed data: EIP712Domain fields'); at = i + 1; }
+  need(typeof t.primaryType === 'string' && own(types, t.primaryType) && t.primaryType !== 'EIP712Domain', 'typed data: primaryType');
+  for (const [name, fs] of Object.entries(types)) for (const f of fs) { const b = baseType(f.type); need(atomSize(b) >= 0 || !typeDeps(b, types).has(name), `typed data: ${name} contains itself`); }
+  const used = typeDeps(t.primaryType, types); used.add('EIP712Domain');
+  for (const n of Object.keys(types)) need(used.has(n), `typed data: type ${n} is not used`);
+  let count = 0;
+  const check = (type, v, depth) => {
+    need(depth <= 16 && ++count <= 4096, 'typed data: too deep or too many values');
+    const arr = arrayOf(type);
+    if (arr) { need(Array.isArray(v) && (!arr[2] || v.length === +arr[2]), 'typed data: list length for ' + type); v.forEach((x) => check(arr[1], x, depth + 1)); return; }
+    const n = atomSize(type);
+    if (n < 0) {
+      need(isObj(v) && Object.keys(v).length === types[type].length, 'typed data: fields of ' + type);
+      for (const f of types[type]) { need(own(v, f.name), `typed data: ${type}.${f.name} missing`); check(f.type, v[f.name], depth + 1); }
+    } else if (type === 'bool') need(typeof v === 'boolean', 'typed data: bool');
+    else if (type === 'string') { need(typeof v === 'string', 'typed data: string'); try { encodeURIComponent(v); } catch { need(false, 'typed data: broken text'); } }
+    else if (type === 'address') need(typeof v === 'string' && ADDR.test(v), 'typed data: address');
+    else if (type === 'bytes') need(typeof v === 'string' && HEX.test(v), 'typed data: bytes');
+    else if (type.startsWith('bytes')) need(typeof v === 'string' && new RegExp(`^0x[0-9a-fA-F]{${n * 2}}$`).test(v), 'typed data: ' + type);
+    else {
+      const signed = type[0] === 'i'; need(typeof v === 'string' && (signed ? /^(0|-?[1-9]\d*)$/ : DEC).test(v), 'typed data: ' + type);
+      const x = BigInt(v), lim = 1n << BigInt(signed ? n - 1 : n); need(x < lim && x >= (signed ? -lim : 0n), `typed data: ${v} does not fit ${type}`);
+    }
+  };
+  check('EIP712Domain', t.domain, 0); check(t.primaryType, t.message, 0);
+  return t;
+}
+export function encodeType(name, types) {
+  const [p, ...rest] = typeDeps(name, types);
+  return [p, ...rest.sort()].map((n) => `${n}(${types[n].map((f) => f.type + ' ' + f.name).join(',')})`).join('');
+}
+function encodeValue(type, v, types) { // one 32-byte word, as 64 hex digits
+  const arr = arrayOf(type);
+  if (arr) return strip(keccak(concat(...v.map((x) => hexToBytes(encodeValue(arr[1], x, types))))));
+  const n = atomSize(type);
+  if (n < 0) return strip(hashStruct(type, v, types));
+  if (type === 'string') return strip(keccak(utf8(v)));
+  if (type === 'bytes') return strip(keccak(v));
+  if (type === 'bool') return word(v ? 1 : 0);
+  if (type === 'address') return pad32(v);
+  if (type.startsWith('bytes')) return strip(v).toLowerCase().padEnd(64, '0');
+  const x = BigInt(v); return word(x < 0n ? (1n << 256n) + x : x); // intN: two's complement over 256 bits
+}
+export const hashStruct = (name, v, types) => keccak('0x' + strip(keccak(utf8(encodeType(name, types)))) + types[name].map((f) => encodeValue(f.type, v[f.name], types)).join(''));
+// What a Ledger shows for typed data (the domain hash and the message hash), and the hash the signature is over.
+export function typedHashes(t) {
+  const domainHash = hashStruct('EIP712Domain', t.domain, t.types), messageHash = hashStruct(t.primaryType, t.message, t.types);
+  return { domainHash, messageHash, digest: keccak('0x1901' + strip(domainHash) + strip(messageHash)) };
+}
+// Safe's service takes a delegate when the delegator signs {delegateAddress, totp} under its own domain; totp is the
+// hour, unix seconds / 3600. The same signature also serves to remove that delegate. null for any other shape.
+export function safeDelegate(t) {
+  const is = (fs, want) => Array.isArray(fs) && fs.length === want.length && fs.every((f, i) => f.name === want[i][0] && f.type === want[i][1]);
+  if (Object.keys(t.types).length !== 2 || t.primaryType !== 'Delegate' || !is(t.types.EIP712Domain, DOMAIN_FIELDS.slice(0, 3)) ||
+    !is(t.types.Delegate, [['delegateAddress', 'address'], ['totp', 'uint256']]) || t.domain.name !== 'Safe Transaction Service' || t.domain.version !== '1.0') return null;
+  const hour = Number(t.message.totp) * 3600e3; if (!Number.isSafeInteger(hour)) return null;
+  return { delegate: getAddress(t.message.delegateAddress), chainId: Number(t.domain.chainId), from: new Date(hour), to: new Date(hour + 3599e3) };
+}
+
+// ---------- messages (EIP-191) and Safe messages ----------
+// What personal_sign signs: keccak256("\x19Ethereum Signed Message:\n" + length in decimal + the bytes).
+export const eip191Hash = (hex) => { const m = hexToBytes(hex); return keccak(concat(utf8('\x19Ethereum Signed Message:\n' + m.length), m)); };
+// Text when the bytes are UTF-8 with nothing hidden: no control characters other than line breaks and tabs, no
+// characters that reorder or hide text. Otherwise null, and the page shows hex.
+export function messageText(hex) {
+  let s; try { s = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(hexToBytes(hex)); } catch { return null; }
+  return /[^\P{Cc}\n\t]|[\p{Cf}\p{Zl}\p{Zp}]/u.test(s) ? null : s;
+}
+// A Safe message: the owner signs SafeMessage(bytes message) under the Safe's domain, where message is the inner
+// hash (EIP-191 of the text, or the EIP-712 signed hash of typed data). As Safe's CompatibilityFallbackHandler.
+export const safeMessageTyped = (chainId, safe, inner) => ({ types: { EIP712Domain: [{ name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' }], SafeMessage: [{ name: 'message', type: 'bytes' }] },
+  primaryType: 'SafeMessage', domain: { chainId: String(chainId), verifyingContract: safe }, message: { message: inner } });
+export function safeMessageHashes(b) {
+  const inner = b.typed ? typedHashes(b.typed).digest : eip191Hash(b.message);
+  return { inner, ...typedHashes(safeMessageTyped(b.chainId, b.safe, inner)) };
+}
+// A Safe transaction that does nothing, sent to the Safe itself: how the Safe app rejects (replaces) a queued one.
+export const isRejection = (safe, s) => !!s && getAddress(s.to) === getAddress(safe) && String(s.value) === '0' && strip(s.data || '0x') === '' && Number(s.operation) === 0;
+
+// ---------- permits ----------
+// Typed data that gives a spender the right to move tokens. Recognised only by exact shape; Permit2 also by its
+// contract address. Returns null for anything else, or { lookalike } for a Permit2 shape under another domain.
+export const PERMIT2 = '0x000000000022D473030F116dDEE9F6B43aC78BA3';
+const MAX160 = (1n << 160n) - 1n, MAX256 = (1n << 256n) - 1n;
+const shape = (fs, want) => Array.isArray(fs) && fs.length === want.length && fs.every((f, i) => `${f.type} ${f.name}` === want[i]);
+const PERMIT2_TYPES = {
+  PermitSingle: { PermitSingle: ['PermitDetails details', 'address spender', 'uint256 sigDeadline'], PermitDetails: ['address token', 'uint160 amount', 'uint48 expiration', 'uint48 nonce'] },
+  PermitBatch: { PermitBatch: ['PermitDetails[] details', 'address spender', 'uint256 sigDeadline'], PermitDetails: ['address token', 'uint160 amount', 'uint48 expiration', 'uint48 nonce'] },
+  PermitTransferFrom: { PermitTransferFrom: ['TokenPermissions permitted', 'address spender', 'uint256 nonce', 'uint256 deadline'], TokenPermissions: ['address token', 'uint256 amount'] },
+  PermitBatchTransferFrom: { PermitBatchTransferFrom: ['TokenPermissions[] permitted', 'address spender', 'uint256 nonce', 'uint256 deadline'], TokenPermissions: ['address token', 'uint256 amount'] },
+};
+export function permitOf(t) {
+  const types = t.types; const m = t.message; const names = Object.keys(types).filter((n) => n !== 'EIP712Domain');
+  const amt = (v, max) => ({ amount: v, unlimited: BigInt(v) === max });
+  if (names.length === 1 && t.primaryType === 'Permit' && t.domain.verifyingContract) {
+    if (shape(types.Permit, ['address owner', 'address spender', 'uint256 value', 'uint256 nonce', 'uint256 deadline']))
+      return { kind: 'erc2612', token: getAddress(t.domain.verifyingContract), owner: getAddress(m.owner), spender: getAddress(m.spender), ...amt(m.value, MAX256), deadline: m.deadline };
+    if (shape(types.Permit, ['address holder', 'address spender', 'uint256 nonce', 'uint256 expiry', 'bool allowed'])) // DAI's own permit
+      return { kind: 'dai', token: getAddress(t.domain.verifyingContract), owner: getAddress(m.holder), spender: getAddress(m.spender), allowed: m.allowed, expiry: m.expiry };
+  }
+  const want = PERMIT2_TYPES[t.primaryType];
+  if (!want || names.length !== 2 || !Object.entries(want).every(([n, fs]) => shape(types[n], fs))) return null;
+  const d = t.domain;
+  if (!(shape(types.EIP712Domain, ['string name', 'uint256 chainId', 'address verifyingContract']) && d.name === 'Permit2' && getAddress(d.verifyingContract) === PERMIT2)) return { lookalike: true };
+  if (t.primaryType.startsWith('PermitBatchT') || t.primaryType === 'PermitTransferFrom') {
+    const ps = Array.isArray(m.permitted) ? m.permitted : [m.permitted];
+    return { kind: 'permit2-transfer', spender: getAddress(m.spender), deadline: m.deadline, items: ps.map((p) => ({ token: getAddress(p.token), ...amt(p.amount, MAX256) })) };
+  }
+  const ds = Array.isArray(m.details) ? m.details : [m.details];
+  return { kind: 'permit2-allowance', spender: getAddress(m.spender), deadline: m.sigDeadline, items: ds.map((x) => ({ token: getAddress(x.token), ...amt(x.amount, MAX160), expiration: x.expiration })) };
+}
+
+// The calldata digest of ERC-8213: keccak256(data length as 32 bytes, then the data). Trezor Safe 5 and 7 show it under
+// "View data and hash" (trezor-firmware core/src/apps/ethereum/helpers.py).
+export const calldataDigest = (data) => keccak('0x' + word((data.length - 2) / 2) + strip(data));
+
 // Six digits the person types back into the signing tool. It proves the verifier was used, nothing more.
 export function confirmCode(hash) {
   const d = keccak_256(concat(utf8('countersign-code:'), hexToBytes(hash)));
@@ -158,13 +377,27 @@ export async function browserInflateRaw(bytes) {
 
 // ---------- decoding ----------
 export const CHAINS = {
-  1: { name: 'Ethereum', coin: 'ETH', rpc: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'] },
+  1: { name: 'Ethereum', coin: 'ETH', rpc: ['https://ethereum-rpc.publicnode.com', 'https://eth-mainnet.public.blastapi.io'] },
   8453: { name: 'Base', coin: 'ETH', rpc: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'] },
   56: { name: 'BNB Chain', coin: 'BNB', rpc: ['https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com'] },
-  196: { name: 'X Layer', coin: 'OKB', rpc: ['https://rpc.xlayer.tech'] },
+  196: { name: 'X Layer', coin: 'OKB', rpc: ['https://rpc.xlayer.tech', 'https://xlayerrpc.okx.com'] },
   42424242: { name: 'GenLayer chain', coin: 'GEN', rpc: ['https://rpc.chain.genlayer.com'] },
-  42161: { name: 'Arbitrum One', coin: 'ETH', rpc: ['https://arb1.arbitrum.io/rpc'] },
-  10: { name: 'OP Mainnet', coin: 'ETH', rpc: ['https://mainnet.optimism.io'] },
+  42161: { name: 'Arbitrum One', coin: 'ETH', rpc: ['https://arb1.arbitrum.io/rpc', 'https://arbitrum-one-rpc.publicnode.com'] },
+  10: { name: 'OP Mainnet', coin: 'ETH', rpc: ['https://mainnet.optimism.io', 'https://optimism-rpc.publicnode.com'] },
+  137: { name: 'Polygon', coin: 'POL', rpc: ['https://polygon-bor-rpc.publicnode.com', 'https://polygon.drpc.org'] },
+  100: { name: 'Gnosis', coin: 'xDAI', rpc: ['https://rpc.gnosischain.com', 'https://gnosis-rpc.publicnode.com'] },
+  43114: { name: 'Avalanche C-Chain', coin: 'AVAX', rpc: ['https://api.avax.network/ext/bc/C/rpc', 'https://avalanche-c-chain-rpc.publicnode.com'] },
+  59144: { name: 'Linea', coin: 'ETH', rpc: ['https://rpc.linea.build', 'https://linea-rpc.publicnode.com'] },
+  534352: { name: 'Scroll', coin: 'ETH', rpc: ['https://rpc.scroll.io', 'https://scroll-rpc.publicnode.com'] },
+  324: { name: 'zkSync Era', coin: 'ETH', rpc: ['https://mainnet.era.zksync.io', 'https://zksync.drpc.org'] },
+  42220: { name: 'Celo', coin: 'CELO', rpc: ['https://forno.celo.org', 'https://celo-rpc.publicnode.com'] },
+  5000: { name: 'Mantle', coin: 'MNT', rpc: ['https://rpc.mantle.xyz', 'https://mantle-rpc.publicnode.com'] },
+  146: { name: 'Sonic', coin: 'S', rpc: ['https://rpc.soniclabs.com', 'https://sonic-rpc.publicnode.com'] },
+  130: { name: 'Unichain', coin: 'ETH', rpc: ['https://mainnet.unichain.org', 'https://unichain-rpc.publicnode.com'] },
+  480: { name: 'World Chain', coin: 'ETH', rpc: ['https://worldchain-mainnet.g.alchemy.com/public', 'https://worldchain.drpc.org'] },
+  80094: { name: 'Berachain', coin: 'BERA', rpc: ['https://rpc.berachain.com', 'https://berachain-rpc.publicnode.com'] },
+  57073: { name: 'Ink', coin: 'ETH', rpc: ['https://rpc-gel.inkonchain.com', 'https://ink-rpc.publicnode.com'] },
+  143: { name: 'Monad', coin: 'MON', rpc: ['https://rpc.monad.xyz', 'https://monad.drpc.org'] },
 };
 // Signatures this page knows without asking anyone. Selector collisions are possible in principle, so the
 // source of every decode is shown next to it.

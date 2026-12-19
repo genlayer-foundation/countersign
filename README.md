@@ -11,9 +11,11 @@ A hardware wallet that cannot decode a call shows only a hash. A hash proves not
 1. **Stage** (`csign stage`, on the computer). Builds the transaction with every field fixed: nonce, gas limit, fees. Simulates it. Signs nothing.
 2. **Show** (`csign show`). Displays the raw transaction as an animated QR code. Only the transaction fields cross; a bundle carrying any other field is refused by the verifier, so no label or description from the computer can reach it.
 3. **Verify** (the page in `web/dist/verify/index.html`, on a phone). Recomputes the hash with its own code, decodes the call and any batch inside it, shows every address in full, and remembers which addresses this phone has checked before.
-4. **Sign** (`csign sign`). One flow: shows the QR while the Ledger waits with exactly the staged bytes; once approved on the device, keeps the result only if it equals the staged transaction field by field, and publishes it.
+4. **Sign** (`csign sign`). One flow: shows the QR while the hardware wallet waits with exactly the staged bytes; once approved on the device, keeps the result only if it equals the staged transaction field by field, and publishes it.
 
-It handles plain transactions, Safe owner signatures, and Safe executions (an execution is a plain transaction to the Safe; the verifier unpacks the Safe transaction inside it, recovers who signed, and shows both hashes).
+It covers Ethereum, Base, BNB Chain, X Layer, the GenLayer chain, Arbitrum One, OP Mainnet, Polygon, Gnosis, Avalanche, Linea, Scroll, zkSync Era, Celo, Mantle, Sonic, Unichain, World Chain, Berachain, Ink and Monad, with Safe's service on each (`csign` without arguments lists their names). Any other EVM chain works by its id: `--chain <id> --rpc-url <url>`, with `--safe-service <url>` for a Safe service; the phone shows such a chain by its number.
+
+It handles plain transactions, Safe owner signatures, Safe executions (an execution is a plain transaction to the Safe; the verifier unpacks the Safe transaction inside it, recovers who signed, and shows both hashes), EIP-712 typed data (the phone shows the domain and every field of the message, and the domain hash and message hash the device shows; a Safe delegate registration and ERC-2612, DAI and Permit2 permits are described in plain words), signed messages (EIP-191, shown as text or hex) and Safe messages (an owner's signature on a message in the Safe's name, posted to Safe's service). A Safe rejection is named as one.
 
 The QR format is small and open: any program can show it and any program can read it. It is written down in [PROTOCOL.md](PROTOCOL.md), so a wallet manager or a Safe front end can emit it and use the same verifier, and other verifiers can be written.
 
@@ -52,8 +54,13 @@ csign stage tx --chain base --from 0x… --to 0x… --path "m/44'/60'/1'/0/0" --
 csign stage tx --chain base --from 0x… --path "m/44'/60'/1'/0/0" --create --code-file out/Hook.sol/Hook.json --sig 'constructor(address,uint256)' -- 0x… 5   # deploy a contract
 csign stage safe-exec --chain eth --from 0x… --path "…" <safeTxHash>
 csign stage safe-sign --signer 0x… --path "…" request-payload.json
-csign sign <id>      # QR and Ledger together, then publish. `csign show <id>` shows only the QR.
+csign stage typed-data --signer 0x… --path "…" typed-data.json   # EIP-712; csign sign writes the signature to a file, posts nothing
+csign stage message --signer 0x… --path "…" --text "Sign in to …"   # EIP-191; also --file or --hex
+csign stage safe-message --chain eth --safe 0x… --signer 0x… --path "…" --text "…"   # or --typed-data file; csign sign posts it to Safe's service
+csign sign <id>      # QR and device together, then publish. `csign show <id>` shows only the QR.
 csign send --chain base --from 0x… --to 0x… --path "…" --sig 'transfer(address,uint256)' -- 0x… 1000000000000000000   # stage and sign in one, when you type the command yourself
+csign stage tx --chain 1101 --rpc-url https://… --from 0x… --to 0x…    # a chain csign does not list, by its id; fees come from its node
+csign stage tx --chain polygon --legacy --from 0x… --to 0x…            # a legacy (type 0) transaction
 ```
 
 The phone needs the page over HTTPS for the camera to work. Without a camera, `csign show <id> --frames` prints the frames as text for the page's paste box.
@@ -92,11 +99,49 @@ A copy opened from IPFS never changes. When a newer verifier exists it says so (
 
 ## Signers
 
-Signing other than on a Ledger goes through Foundry's `cast`, so any wallet it drives works: `--ledger` (default) or `--trezor` with `--path`, `--account`/`--keystore`, `--aws`, `--gcp`, `--turnkey`, `--interactive`. Raw keys and seed phrases on the command line are refused.
+Signing other than on a Ledger or a Trezor goes through Foundry's `cast`, so any wallet it drives works: `--ledger` (default) or `--trezor` with `--path`, `--account`/`--keystore`, `--aws`, `--gcp`, `--turnkey`, `--interactive`. Raw keys and seed phrases on the command line are refused.
 
-With a Ledger, transactions do not go through `cast`: `csign` talks to the device's Ethereum app over USB itself (`cli/ledger.mjs`, using `node-hid`). For a transfer or approval of a token on Ledger's list it first gives the device Ledger's signed description of that token, so the device shows the token, the amount and the recipient on its own screen. The device checks that description against Ledger's key; the computer cannot make one up. A token Ledger does not list (GEN, as of 30 Nov 2026) is signed as before, and the thing to match is the hash, which the Ethereum app shows for token calls only from version 1.24.0. `csign ledger` lists the connected devices with app version and address, and picks nothing: at signing, the device is chosen by the sender address. `--via-cast` signs through `cast` as before. Safe owner signatures still go through `cast`, which takes the first Ledger it finds: plug in only the one that holds the owner key (the tool checks this before signing). Close Ledger Live first: only one program can hold the device.
+With a Trezor (`--trezor`), `csign` signs through `trezorctl`, the command-line tool of Trezor's `trezor` Python package (`uv tool install trezor` or `pipx install trezor`). `cast` cannot talk to the Trezor Safe 7, which uses the newer Trezor Host Protocol; `trezorctl` reaches every current model. Before the QR appears, `csign` opens one session (a pairing code, a PIN on a Model One, or a passphrase is asked for here, once), reads the model and checks that the address at the path is the expected signer; a wrong account or passphrase wallet stops it there. Transactions go to `trezorctl ethereum -a sign-tx` with every field as staged (a legacy one with its gas price), and `-a` fetches Trezor's signed definitions of the network and the token from data.trezor.io, so the device names the coin and the token instead of "UNKN". Safe owner signatures, typed data and Safe messages go as typed data, with the message hash added so that firmware 2.9.1 and later shows it (see below); a Model One, which has no full typed-data mode, signs by the domain and message hashes and shows both. A message goes as text to `trezorctl ethereum sign-message`; `trezorctl` takes only text and would change other bytes, so a message that is not plain UTF-8 text is refused before the device is asked. A set-code transaction is refused: `trezorctl` signs an EIP-7702 authorization, not the transaction that carries one. The result is checked exactly as on a Ledger: a transaction must equal the staged one field by field and come from the sender, a signature must come from the owner over the staged hash, or nothing is kept or published. Quit Trezor Suite first: it holds the device while it runs, and the tool stops if it finds it open. Without `trezorctl`, or with `--via-cast`, `--trezor` goes through `cast`, which works only with older Trezors.
+
+Account numbers differ between the two makers. Trezor Suite's "Ethereum #1, #2, …" are `m/44'/60'/0'/0/0`, `m/44'/60'/0'/0/1`, …; Ledger Live's accounts 1, 2, … are `m/44'/60'/0'/0/0`, `m/44'/60'/1'/0/0`, …. `--mnemonic-index n` follows each maker (and `cast`): `m/44'/60'/0'/0/n` on a Trezor, `m/44'/60'/n'/0/0` on a Ledger. With `--path` give the full path.
+
+With a Ledger, transactions do not go through `cast`: `csign` talks to the device's Ethereum app over USB itself (`cli/ledger.mjs`, using `node-hid`). For a transfer or approval of a token on Ledger's list it first gives the device Ledger's signed description of that token, so the device shows the token, the amount and the recipient on its own screen. The device checks that description against Ledger's key; the computer cannot make one up. A token Ledger does not list (GEN, as of 30 Nov 2026) is signed as before, and the thing to match is the hash, which the Ethereum app shows for token calls only from version 1.24.0. `csign ledger` lists the connected devices with app version and address, and picks nothing: at signing, the device is chosen by the sender address. `--via-cast` signs through `cast` as before. Safe owner signatures, typed data, messages and Safe messages go through `cast`, which takes the first Ledger it finds: plug in only the one that holds the owner key (the tool checks this before signing). Close Ledger Live first: only one program can hold the device.
 
 The hash match needs a signer with its own screen. With a hardware wallet the QR and the device prompt appear together. With a key held by the computer or a cloud service there is nothing to compare against, so the tool shows the QR, waits for Enter, then signs.
+
+## What the device shows
+
+What there is to compare depends on the device. From the firmware sources (Trezor core 2.13.2 and Model One 1.15.0, Dec 2026; Ledger as tested above):
+
+| | Ledger (Ethereum app 1.24.0, hash setting on) | Trezor Safe 3, 5, 7 and Model T | Trezor Model One |
+|---|---|---|---|
+| Plain transfer | recipient, amount, transaction hash | recipient, amount, "Maximum fee"; no hash | "Send *amount* to *address*?", fees |
+| Token transfer, known token | token, amount, recipient, hash | token amount and recipient (not the token's address) | same, transfer only |
+| Token, unknown | hash | warning "Unknown contract address", that address, the amount in the smallest unit ("Wei UNKN") | amount in "Wei UNKN", no address |
+| Other contract call | transaction hash | Safe 5 and 7: "View data and hash" pages the data, then an "ERC-8213 digest" of it. Model T and Safe 3: the data in hex pages, no digest | first 120 bytes of data in hex, then a warning; no digest |
+| Legacy transaction (type 0) | as the rows above (not yet run on a device) | as the rows above | as the rows above |
+| Set-code transaction (EIP-7702) | cannot sign: the standard build of the app leaves EIP-7702 out; `csign` stops | cannot sign through `trezorctl`; `csign` stops | same |
+| Safe owner signature | domain hash and message hash | the chain and the Safe address, the Safe transaction's fields, "Confirm message hash" | "EIP-712 domain hash" and "EIP-712 message hash" |
+| Typed data (EIP-712) | domain hash and message hash | the domain fields; the message fields after "Show full message"; "Confirm message hash" (2.9.1 and later; `csign` gives the hash) | "EIP-712 domain hash" and "EIP-712 message hash" |
+| Safe message | domain hash and message hash of the `SafeMessage` | the chain and the Safe address, the inner hash as the message field, "Confirm message hash" | both hashes, as for typed data |
+| Message (personal_sign) | the message | the text | the text |
+| Message that is not text | the message as the app renders it (not yet run on a device) | `csign` refuses it: `trezorctl` takes only text | same |
+
+The phone shows the same hashes, with what each device shows next to them. For typed data whose domain names no chain, the phone says the signature is valid on every chain; with no contract in the domain, that it is not tied to one contract.
+
+Notes on the Trezor:
+- No Trezor shows a transaction hash, the nonce or the chain on a send. With Trezor's definition (which `csign` fetches) the amount carries the coin's symbol; without one, "UNKN". The signed result is checked against the staged nonce and chain by `csign`, not by the device.
+- The ERC-8213 digest is keccak256 of the data's length as a 32-byte number followed by the data. Choosing "Confirm" on the first "Data" screen skips the data and the digest: choose "View data and hash". Some calls are shown decoded instead (approvals, and contracts with a clear-signing format from Trezor).
+- On typed data the device never shows a domain hash or the final hash. For a Safe transaction the message hash it shows is the Safe "message hash", not the Safe transaction hash; the device computes it itself and refuses if it differs from the one `csign` gives. Older firmware shows no hash: compare the domain and message fields with the phone.
+- Signing by hashes only (`sign-typed-data-hash`) works on a Model One only; newer models refuse it.
+
+## Other devices
+
+None of these can be driven by `cast`; each would need its own route like the Trezor one (research, Dec 2026, nothing built):
+- **Keystone 3 Pro** (air-gapped, QR): no command-line tool. A route would show the request as an animated QR in the terminal (`@keystonehq/bc-ur-registry-eth`, the `eth-sign-request` format) and read the signature back by camera or paste. Its screen shows full typed data with the domain and message hashes and, for a Safe transaction, the Safe transaction hash: the closest match to the phone.
+- **OneKey**: its own USB identifiers, so `trezorctl` does not find it. Its Node SDK (`@onekeyfe/hd-core`) and test tool `onekey-hw` sign EIP-1559 transactions, typed data (hash-only on Classic and Mini) and messages; a route would look like the Trezor one.
+- **BitBox02**: no general command-line tool; the Python `bitbox02` package signs EIP-1559 transactions, typed data and messages after a one-time pairing. Typed data is shown field by field with no hash; unknown calls as hex.
+- **GridPlus Lattice1**: `gridplus-sdk` only, after pairing, and its traffic goes through GridPlus's relay over the internet; large requests are shown as a hash.
 
 ## What is tested, and what is not
 
@@ -104,6 +149,11 @@ The hash match needs a signer with its own screen. With a hardware wallet the QR
 - For real transactions on Ethereum and Base, the signing hash computed by the verifier recovers the real sender from the real signature.
 - For real Safe executions, the Safe transaction hash computed from the calldata equals the executed one, and the recovered signers are the Safe's owners.
 - Frames reassemble in any order; a changed frame and a bundle with extra fields are refused.
+- Transaction types 0, 1, 2 and 4, built and signed by `cast` with a throwaway key: the verifier's signing hash equals the hash of `cast`'s unsigned bytes and recovers the key from `cast`'s signature; for type 4 it recovers who signed each authorization. The check after signing refuses a legacy transaction with any field changed, one without the chain id in its signature, and a transaction of another type.
+- The Ledger path for legacy transactions: the device's one-byte signature value gives `cast`'s signed transaction, also for a chain id over four bytes.
+- Every listed chain's nodes and Safe service answer with the right chain id (network checks).
+
+Run by script (19 Dec 2026), throwaway keystore, nothing published: a legacy transaction and a set-code transaction staged on Base, signed through `cast`, and read back by the verifier's code with the same hash. Not yet run: a legacy transaction on a Ledger.
 
 `COUNTERSIGN_HOME=… node test/e2e.mjs`: every staged bundle goes to QR pixels, is read back with the page's QR reader, and the verifier must reach the same hash and code as the CLI, which uses different software.
 
@@ -115,9 +165,13 @@ The verifier page has been used from an iPhone home-screen icon for several days
 
 Tested once by hand (1 Dec 2026), Stax, Ethereum app 1.24.0: a Safe deployment (a factory call the device cannot decode) signed over the direct path and published on the GenLayer chain; and a Safe owner signature, signed as a typed message through `cast`, where the device showed a domain hash and a message hash equal to the phone's, and the tool kept the signature only after checking it came from the owner. A signature from the wrong Ledger was refused.
 
-Signer support: Ledger by hand, keystore file by a scripted run; Trezor, cloud keys and `--interactive` are passed through to `cast` and have not been run.
+Signer support: Ledger by hand, keystore file by a scripted run; cloud keys and `--interactive` are passed through to `cast` and have not been run. Trezor through `trezorctl`: signed transactions and a Safe off-chain signature on a Safe 7 with `trezorctl` directly (6 and 10 Nov 2026, outside `csign`); the `csign` route is covered by tests with a stand-in `trezorctl` (commands, answers, refusals, fallback to `cast`) for transactions (EIP-1559 and legacy), Safe owner signatures, typed data, Safe messages and messages, and the refusals of a set-code transaction and of message bytes that are not text; it has not been run on a device yet.
 
 Run by hand (11 and 14 Dec 2026): Safe owner signatures posted to Safe's service with `csign publish` on Ethereum, Base and the GenLayer chain. Since then `csign sign` posts the signature in the same flow; that joined flow has not been run yet.
+
+Typed data (`npm test`): the EIP-712 example, a message with nested lists and structs, and a Safe delegate registration hash the same in the CLI, the verifier, viem and `cast` (through a throwaway key made for the run); malformed files and bundles are refused by both sides; `csign stage typed-data` and `csign sign` run end to end with a throwaway keystore. Not yet signed on a hardware wallet.
+
+Messages and Safe messages (`npm test`): EIP-191 hashes agree in the CLI, the verifier and viem, including text that starts with `0x` and bytes that are not text, and `csign sign` signs exactly the staged bytes (throwaway keystore). The Safe message hash equals what two real Safes (1.3.0 and 1.5.0 on Ethereum) return from `getMessageHash`. The requests to Safe's service are built and checked in the tests, never sent; posting has not been run. Permits are recognised from fixed examples, not yet from a real dapp's request.
 
 Not yet tested: `csign stage safe-exec` on a chain Safe's service does not cover.
 
@@ -125,7 +179,8 @@ Not yet tested: `csign stage safe-exec` on a chain Safe's service does not cover
 
 - The verifier's function names come from a small built-in list, the contract's verified source on Sourcify, or a public signature database. Each decode says which. A wrong name cannot change the hash.
 - For token transfers and approvals the phone reads the token's symbol and decimals from the token contract, so the amount shows in whole tokens. That name is the contract's own claim. Separately the page says where the address stands: known to the page (a short built-in list: USDT, USDC, wrapped native coin and GEN, checked against the chain by the tests), on CoinGecko's public token list for that chain (fetched by the phone, kept a day), the same symbol listed at a different address (shown in red with that address), or not listed. A listing says the address is the token people usually mean by that symbol; it says nothing about the transaction.
-- EIP-1559 transactions only.
+- Transactions of type 2 (EIP-1559) by default; `--legacy` stages type 0 (EIP-155). The phone also reads type 1 (access list) and type 4 (set code, EIP-7702) from any program that sends them. Blob transactions are not handled.
+- Set-code (EIP-7702) transactions: `--auth` stages one carrying authorizations signed beforehand (`cast wallet sign-auth`). Ledger's Ethereum app leaves EIP-7702 out of its standard build (1.24.0), so a Ledger cannot sign one or the authorizations in it, and `trezorctl` signs an authorization but not the transaction; `csign` stops if either is asked to. Another signer can, and the phone then reads it but checks nothing against the computer. The phone shows every authorization: the account that signed it, recovered on the phone, and the contract whose code that account will run.
 - Not reviewed by anyone outside. A verifier with a bug gives false confidence.
 
 ## Reporting a problem

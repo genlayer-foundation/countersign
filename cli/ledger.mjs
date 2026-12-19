@@ -28,11 +28,14 @@ export function apdu(ins, p1, p2, data = Buffer.alloc(0)) {
   return Buffer.concat([Buffer.from([0xe0, ins, p1, p2, data.length]), data]);
 }
 // The transaction goes in pieces of at most 150 bytes, the first one carrying the path (as Ledger's own library does).
+// A legacy transaction ends in chain id, 0, 0 (EIP-155). Like Ledger's library, the piece that reaches those three goes
+// on to the end, so no piece stops just before them and leaves the device to take the transaction as complete.
 export function signApdus(path, rawUnsigned) {
   const tx = unhex(rawUnsigned); const pb = pathBytes(path); const out = []; let at = 0;
-  if (tx[0] !== 0x02) throw new Error('only EIP-1559 transactions are handled');
+  if (tx[0] !== 0x02 && tx[0] < 0xc0) throw new Error('only EIP-1559 and legacy transactions are handled');
+  const tail = tx[0] >= 0xc0 ? rlpItems(tx)[6].start : tx.length;
   while (at < tx.length) {
-    const room = at === 0 ? 150 - pb.length : 150; const piece = tx.subarray(at, at + room);
+    const room = at === 0 ? 150 - pb.length : 150; const piece = tx.subarray(at, at + room >= tail ? tx.length : at + room);
     out.push(apdu(0x04, at === 0 ? 0x00 : 0x80, 0x00, at === 0 ? Buffer.concat([pb, piece]) : piece)); at += piece.length;
   }
   return out;
@@ -69,8 +72,34 @@ export function findToken(listBase64, chainId, address) {
 }
 export const isTokenCall = (to, data) => to !== null && TOKEN_CALLS.includes(String(data).slice(2, 10).toLowerCase()) && String(data).length === 138;
 
+// The top-level items of an RLP list: where each starts and ends (header included).
+export function rlpItems(buf) {
+  const head = (at) => { const b = buf[at]; if (b === undefined) throw new Error('the transaction is malformed');
+    if (b < 0x80) return [0, 1]; if (b < 0xb8) return [1, b - 0x80]; if (b < 0xc0) { const k = b - 0xb7; return [1 + k, Number(BigInt('0x' + hex(buf.subarray(at + 1, at + 1 + k))))]; }
+    if (b < 0xf8) return [1, b - 0xc0]; const k = b - 0xf7; return [1 + k, Number(BigInt('0x' + hex(buf.subarray(at + 1, at + 1 + k))))]; };
+  if (buf[0] < 0xc0) throw new Error('not a list');
+  const [h, len] = head(0); if (h + len !== buf.length) throw new Error('the transaction is malformed');
+  const out = []; for (let at = h; at < buf.length;) { const [ih, il] = head(at); out.push({ start: at, end: at + ih + il, body: buf.subarray(at + ih, at + ih + il) }); at += ih + il; }
+  if (out.length && out[out.length - 1].end !== buf.length) throw new Error('the transaction is malformed');
+  return out;
+}
+const rlpInt = (b) => { let x = Buffer.from(b); while (x.length && x[0] === 0) x = x.subarray(1); return x.length === 1 && x[0] < 0x80 ? x : x.length === 0 ? Buffer.from([0x80]) : Buffer.concat([Buffer.from([0x80 + x.length]), x]); };
+const rlpList = (body) => { let n = body.length.toString(16); if (n.length % 2) n = '0' + n; const nb = unhex(n); return Buffer.concat([body.length < 56 ? Buffer.from([0xc0 + body.length]) : Buffer.concat([Buffer.from([0xf7 + nb.length]), nb]), body]); };
+// A legacy (EIP-155) transaction: rlp([six fields, chainId, 0, 0]) becomes rlp([six fields, v, r, s]) with
+// v = chainId * 2 + 35 + parity. The app answers v in one byte, worked out from at most the first four bytes of the
+// chain id, so the parity is read back the same way and v is then computed in full here.
+export function withLegacySignature(rawUnsigned, vByte, r, s) {
+  const tx = unhex(rawUnsigned); const items = rlpItems(tx);
+  if (items.length !== 9 || items[7].body.length || items[8].body.length || !items[6].body.length) throw new Error('not an unsigned EIP-155 transaction');
+  const id = items[6].body; const chainId = BigInt('0x' + hex(id)); const top = BigInt('0x' + hex(id.subarray(0, 4)));
+  const parity = (vByte - Number((top * 2n + 35n) % 256n) + 256) % 256;
+  if (parity !== 0 && parity !== 1) throw new Error('unexpected signature value from the device: ' + vByte);
+  const v = chainId * 2n + 35n + BigInt(parity); let vh = v.toString(16); if (vh.length % 2) vh = '0' + vh;
+  return '0x' + hex(rlpList(Buffer.concat([tx.subarray(items[0].start, items[5].end), rlpInt(unhex(vh)), rlpInt(r), rlpInt(s)])));
+}
 // Appends the signature to the unsigned transaction: 0x02 || rlp([nine fields]) becomes 0x02 || rlp([nine fields, parity, r, s]).
 export function withSignature(rawUnsigned, v, r, s) {
+  if (unhex(rawUnsigned)[0] >= 0xc0) return withLegacySignature(rawUnsigned, v, r, s);
   const tx = unhex(rawUnsigned); if (tx[0] !== 0x02) throw new Error('only EIP-1559 transactions are handled');
   const head = tx[1]; if (head < 0xc0) throw new Error('not a list');
   const lenOfLen = head > 0xf7 ? head - 0xf7 : 0; const start = 2 + lenOfLen;
