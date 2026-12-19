@@ -149,3 +149,28 @@ export function safeDelegate(t) {
   const totp = Number(t.message.totp); if (!Number.isSafeInteger(totp * 3600)) return null;
   return { delegate: t.message.delegateAddress, chainId: Number(t.domain.chainId), totp, from: new Date(totp * 3600e3), to: new Date((totp + 1) * 3600e3 - 1000) };
 }
+
+// ---------- messages (EIP-191) and Safe messages ----------
+// personal_sign: keccak256("\x19Ethereum Signed Message:\n" + length + bytes). The bytes always travel as hex.
+export const eip191Hash = (hex) => keccak('0x' + Buffer.from(`\x19Ethereum Signed Message:\n${(hex.length - 2) / 2}`, 'utf8').toString('hex') + hex.slice(2));
+// UTF-8 text, or null: what Safe's service can carry, since it takes a message as a string.
+export const utf8Text = (hex) => { try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.from(hex.slice(2), 'hex')); } catch { return null; } };
+// The owner of a Safe signs SafeMessage(bytes message) under the Safe's domain; message is the inner hash.
+export const safeMessageTyped = (chainId, safe, inner) => ({ types: { EIP712Domain: [{ name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' }], SafeMessage: [{ name: 'message', type: 'bytes' }] },
+  primaryType: 'SafeMessage', domain: { chainId: String(chainId), verifyingContract: safe }, message: { message: inner } });
+
+// ---------- permits: who may move which token, for the summary on this machine ----------
+const PERMIT2 = '0x000000000022D473030F116dDEE9F6B43aC78BA3';
+const sig = (t, n) => (t.types[n] || []).map((f) => `${f.type} ${f.name}`).join(',');
+export function permitSummary(t) {
+  const m = t.message; const p2 = t.domain.verifyingContract === PERMIT2 && t.domain.name === 'Permit2';
+  if (t.primaryType === 'Permit' && sig(t, 'Permit') === 'address owner,address spender,uint256 value,uint256 nonce,uint256 deadline' && t.domain.verifyingContract)
+    return { what: 'ERC-2612 permit', spender: m.spender, items: [{ token: t.domain.verifyingContract, amount: m.value }], until: m.deadline };
+  if (t.primaryType === 'Permit' && sig(t, 'Permit') === 'address holder,address spender,uint256 nonce,uint256 expiry,bool allowed' && t.domain.verifyingContract)
+    return { what: 'DAI-style permit', spender: m.spender, items: [{ token: t.domain.verifyingContract, amount: m.allowed ? 'unlimited' : '0' }], until: m.expiry };
+  if (p2 && ['PermitSingle', 'PermitBatch'].includes(t.primaryType) && sig(t, 'PermitDetails') === 'address token,uint160 amount,uint48 expiration,uint48 nonce')
+    return { what: 'Permit2 allowance', spender: m.spender, items: [].concat(m.details).map((d) => ({ token: d.token, amount: d.amount, expiration: d.expiration })), until: m.sigDeadline };
+  if (p2 && ['PermitTransferFrom', 'PermitBatchTransferFrom'].includes(t.primaryType) && sig(t, 'TokenPermissions') === 'address token,uint256 amount')
+    return { what: 'Permit2 one-time transfer', spender: m.spender, items: [].concat(m.permitted).map((d) => ({ token: d.token, amount: d.amount })), until: m.deadline };
+  return null;
+}

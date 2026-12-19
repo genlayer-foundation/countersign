@@ -158,11 +158,41 @@ function cmdStage(o, next = true) {
       domainHash: h.domainHash, messageHash: h.messageHash, call: 'typed data ' + typed.primaryType } };
     save(rec); return report(rec);
   }
-  stop('stage what? tx | safe-exec | safe-sign | typed-data');
+  if (kind === 'message') {
+    // EIP-191 personal_sign. The bytes travel as hex, so what is signed is exact to the byte whatever they hold.
+    const signer = checksummed(o.signer, '--signer'); const message = messageBytes(o); const hash = T.eip191Hash(message);
+    const text = T.utf8Text(message); // cast hashes text itself: a second calculation, where the text can be given to it as an argument
+    if (text !== null && !text.startsWith('0x') && !text.includes('\0') && cast('hash-message', '--', text) !== hash) stop('cast computes a different EIP-191 hash for this text');
+    const rec = { id: hash.slice(2, 14), hash, bundle: { v: 1, kind: 'message', signer, message }, local: { chain: 'none', path: o.path, wallet: pickWallet(o), stagedAt: new Date().toISOString(), call: 'message' } };
+    save(rec); return report(rec);
+  }
+  if (kind === 'safe-message') {
+    // A message signed in a Safe's name: each owner signs SafeMessage(bytes message) under the Safe's domain, where
+    // message is the inner hash. The Safe computes that hash on chain too (its compatibility fallback handler).
+    const c = chainOf(o.chain); const signer = checksummed(o.signer, '--signer'); const safe = checksummed(o.safe, '--safe');
+    const bundle = { v: 1, kind: 'safe-message', chainId: c.id, safe, signer }; let inner;
+    if (o['typed-data']) {
+      if (['text', 'file', 'hex'].some((k) => o[k] !== undefined)) stop('give either --typed-data or a message, not both');
+      let j; try { j = JSON.parse(readFileSync(o['typed-data'], 'utf8')); } catch (e) { stop('the typed data file is not JSON: ' + e.message); }
+      bundle.typed = T.normalizeTyped(j); inner = T.typedHashes(bundle.typed).digest;
+    } else {
+      bundle.message = messageBytes(o); inner = T.eip191Hash(bundle.message);
+      if (T.utf8Text(bundle.message) === null) stop("Safe's service takes a message only as UTF-8 text, and these bytes are not");
+    }
+    if (cast('call', '--rpc-url', c.rpc[0], safe, 'isOwner(address)(bool)', signer) !== 'true') stop('the signer is not an owner of this Safe');
+    const h = T.typedHashes(T.safeMessageTyped(c.id, safe, inner));
+    let onchain; try { onchain = onAllNodes(c, (u) => cast('call', '--rpc-url', u, safe, 'getMessageHash(bytes)(bytes32)', inner)); }
+    catch (e) { stop(/revert/i.test(e.message) ? "the Safe did not compute a message hash. It needs Safe's compatibility fallback handler, without which apps cannot check its signatures: " + e.message : "a node could not be asked for the Safe's message hash: " + e.message); }
+    if (lc(onchain) !== lc(h.digest)) stop(`the Safe computes a different message hash (${onchain}) than this machine (${h.digest})`);
+    const rec = { id: h.digest.slice(2, 14), hash: h.digest, bundle, local: { chain: o.chain, path: o.path, wallet: pickWallet(o), stagedAt: new Date().toISOString(), inner, domainHash: h.domainHash, messageHash: h.messageHash, call: 'Safe message' } };
+    save(rec); return report(rec);
+  }
+  stop('stage what? tx | safe-exec | safe-sign | typed-data | message | safe-message');
 }
 function report(rec, next = true) {
   const b = rec.bundle;
   if (b.kind === 'typed-data') return reportTyped(rec, next);
+  if (b.kind === 'message' || b.kind === 'safe-message') return reportMessage(rec, next);
   console.log(`staged ${rec.id}   (${b.kind} on ${rec.local.chain}, nothing signed)`);
   if (b.kind === 'tx') {
     console.log(`   from ${b.from}\n   to   ${b.to ?? `none: creates a contract at ${rec.local.creates}`}`);
@@ -173,6 +203,7 @@ function report(rec, next = true) {
     console.log(`   signing hash (this machine's own calculation): ${rec.hash}`);
   } else {
     console.log(`   Safe ${b.safe}   signer ${b.signer}   Safe nonce ${b.safeTx.nonce}`);
+    const s = b.safeTx; if (lc(s.to) === lc(b.safe) && s.value === '0' && s.data === '0x' && s.operation === 0) console.log(`   a rejection: an empty transaction to the Safe itself, which uses up nonce ${s.nonce}`);
     console.log(`   Safe transaction hash (computed by the Safe on chain): ${rec.hash}`);
   }
   if (next) console.log(`next:  csign sign ${rec.id}     (shows the QR for the phone and asks the signer)`);
@@ -182,13 +213,43 @@ function report(rec, next = true) {
 // The Safe delegate time code covers one hour; past it, Safe's service may refuse the signature.
 const delegateLine = (d) => { const f = (x) => x.toISOString().slice(0, 16).replace('T', ' '); const over = Date.now() > d.to.getTime() ? '  (that hour is over: Safe\'s service may refuse it; make a new file)' : '';
   return `   Safe delegate registration: adds (or removes) ${d.delegate} as a delegate of the signer on Safe's service for chain ${d.chainId}\n   time code ${d.totp}: ${f(d.from)} to ${f(d.to).slice(11)} UTC${over}`; };
+// A permit, with the token as this computer reads it from the chain: a help for the person, never sent to the phone.
+function permitLines(t) {
+  const p = T.permitSummary(t); if (!p) return;
+  const key = Object.keys(CHAINS).find((k) => String(CHAINS[k].id) === t.domain.chainId); const units = (v, d) => { const n = BigInt(v), b = 10n ** BigInt(d); return `${n / b}${n % b ? '.' + (n % b).toString().padStart(d, '0').replace(/0+$/, '') : ''}`; };
+  console.log(`   ${p.what}: spender ${p.spender}, signature usable until ${p.until} (unix seconds)`);
+  for (const x of p.items) {
+    let reading = '';
+    if (key && x.amount !== 'unlimited') try { const sym = cast('call', '--rpc-url', CHAINS[key].rpc[0], x.token, 'symbol()(string)').replace(/"/g, ''); const dec = Number(first(cast('call', '--rpc-url', CHAINS[key].rpc[0], x.token, 'decimals()(uint8)')));
+      reading = `   (this computer reads the token as ${sym}, ${dec} decimals: ${units(x.amount, dec)} ${sym}; the phone does not show this)`; } catch { reading = '   (the token could not be read from the chain)'; }
+    console.log(`   token ${x.token}  amount ${x.amount}${x.expiration !== undefined ? `  allowance until ${x.expiration}` : ''}${reading}`);
+  }
+}
+function typedLines(t) {
+  const d = T.safeDelegate(t); const dom = t.domain;
+  console.log(`   domain ${['name', 'version', 'chainId', 'verifyingContract', 'salt'].filter((k) => k in dom).map((k) => `${k} ${JSON.stringify(dom[k])}`).join('   ')}`);
+  if (d) console.log(delegateLine(d)); permitLines(t);
+  const m = JSON.stringify(t.message); console.log(`   message (${t.primaryType}) ${m.slice(0, 160)}${m.length > 160 ? `… (${m.length} characters)` : ''}`);
+}
+function reportMessage(rec, next) {
+  const b = rec.bundle; const safe = b.kind === 'safe-message';
+  console.log(`staged ${rec.id}   (${safe ? 'Safe message on ' + rec.local.chain : 'message'}, nothing signed)`);
+  console.log(safe ? `   Safe ${b.safe}   signing as owner ${b.signer}` : `   signer ${b.signer}`);
+  if (b.typed) typedLines(b.typed);
+  else { const text = T.utf8Text(b.message); const n = (b.message.length - 2) / 2; console.log(text !== null ? `   message, ${n} bytes of text: ${JSON.stringify(text.slice(0, 200))}${text.length > 200 ? '…' : ''}` : `   message, ${n} bytes, not text: ${b.message.slice(0, 98)}${n > 48 ? '…' : ''}`); }
+  if (safe) {
+    console.log(`   hash of the message inside ${rec.local.inner}`);
+    console.log(`   domain hash  ${rec.local.domainHash}\n   message hash ${rec.local.messageHash}   (a device that signs by hash shows these two)`);
+    console.log(`   Safe message hash ${rec.hash}   (computed by the Safe on chain and by this machine)`);
+  } else console.log(`   EIP-191 hash ${rec.hash}   (the device shows the message itself; the signature is made over this hash)`);
+  if (next) console.log(`next:  csign sign ${rec.id}     (shows the QR for the phone and asks the signer; ${safe ? "posts the signature to Safe's service" : 'prints the signature, posts nothing'})`);
+  return rec;
+}
 function reportTyped(rec, next) {
-  const b = rec.bundle; const t = b.typed; const d = T.safeDelegate(t); const dom = t.domain;
+  const b = rec.bundle; const t = b.typed;
   console.log(`staged ${rec.id}   (typed data, ${rec.local.chain === 'none' ? 'no chain in the domain' : 'chain ' + rec.local.chain}, nothing signed)`);
   console.log(`   signer ${b.signer}   primary type ${t.primaryType}`);
-  console.log(`   domain ${['name', 'version', 'chainId', 'verifyingContract', 'salt'].filter((k) => k in dom).map((k) => `${k} ${JSON.stringify(dom[k])}`).join('   ')}`);
-  if (d) console.log(delegateLine(d));
-  const m = JSON.stringify(t.message); console.log(`   message ${m.slice(0, 160)}${m.length > 160 ? `… (${m.length} characters)` : ''}`);
+  typedLines(t);
   console.log(`   domain hash  ${rec.local.domainHash}\n   message hash ${rec.local.messageHash}   (the Ledger shows these two)`);
   console.log(`   signed hash  ${rec.hash}   (this machine's own calculation)`);
   if (next) console.log(`next:  csign sign ${rec.id}     (shows the QR for the phone and asks the signer; prints the signature, posts nothing)`);
@@ -326,26 +387,47 @@ async function onlyLedgerWith(addr, w) {
   const all = await L.devices(); for (const x of all) if (!x.error) await x.close();
   if (all.length > 1) stop('more than one Ledger is connected. Leave only the one that holds ' + addr + ' plugged in: the signing program cannot choose between them.');
 }
-// Typed data: signed through cast, checked against this machine's own hash, written to a file. Nothing is posted.
+// Signatures that are not transactions (typed data, a message, a Safe message): signed through cast, checked against
+// this machine's own hash, written to a file. A Safe message then goes to Safe's service; the others go nowhere.
+const messageBytes = (o) => {
+  const given = ['text', 'file', 'hex'].filter((k) => o[k] !== undefined);
+  if (given.length !== 1 || o[given[0]] === true) stop('give the message with exactly one of --text "…", --file <path> or --hex 0x…');
+  const hex = o.text !== undefined ? '0x' + Buffer.from(String(o.text), 'utf8').toString('hex') : o.file !== undefined ? '0x' + readFileSync(o.file).toString('hex') : String(o.hex).toLowerCase();
+  if (!/^0x([0-9a-f]{2})+$/.test(hex)) stop('the message is empty, or --hex is not whole bytes of hex');
+  if (hex.length > 2 + 2 * 16384) stop('the message is over 16384 bytes'); return hex;
+};
 async function signTyped(rec, o, w) {
-  const b = rec.bundle; const out = o.out || join(DIR, rec.id + '.signature');
-  if (rec.signed && !o.force) stop(`already signed; the signature is in ${rec.local.signatureFile || 'the record ' + rec.id}`);
-  const d = T.safeDelegate(b.typed); if (d && Date.now() > d.to.getTime()) console.log(delegateLine(d).split('\n')[1]);
-  const tmp = mkdtempSync(join(tmpdir(), 'csign-')); const tf = join(tmp, 'typed.json'); writeFileSync(tf, JSON.stringify(b.typed));
+  const b = rec.bundle; const out = o.out || join(DIR, rec.id + '.signature'); const safe = b.kind === 'safe-message';
+  if (rec.signed && !o.force) stop(safe ? (rec.published ? 'already signed and posted' : `already signed; \`csign publish ${rec.id}\` posts it`) : `already signed; the signature is in ${rec.local.signatureFile || 'the record ' + rec.id}`);
+  const d = b.typed && T.safeDelegate(b.typed); if (d && Date.now() > d.to.getTime()) console.log(delegateLine(d).split('\n')[1]);
+  // What cast is given: the typed data as staged; for a Safe message the SafeMessage around the inner hash; a message as hex, which cast decodes to the bytes.
+  const outer = b.kind === 'typed-data' ? b.typed : safe ? T.safeMessageTyped(b.chainId, b.safe, b.typed ? T.typedHashes(b.typed).digest : T.eip191Hash(b.message)) : null;
+  if (outer && T.typedHashes(outer).digest !== rec.hash) stop('the record does not match its bundle; stage again');
+  const tmp = mkdtempSync(join(tmpdir(), 'csign-')); const tf = join(tmp, 'typed.json'); if (outer) writeFileSync(tf, JSON.stringify(outer));
   try {
     await onlyLedgerWith(b.signer, w);
-    const r = await runWithQr(rec, o, ['wallet', 'sign', ...w.args, '--data', '--from-file', tf], w);
+    const r = await runWithQr(rec, o, ['wallet', 'sign', ...w.args, ...(outer ? ['--data', '--from-file', tf] : [b.message])], w);
     if (r.status !== 0) stop('not signed' + (r.stderr.trim() ? ':\n' + r.stderr.trim().split('\n').slice(-4).join('\n') : ''));
     const sig = r.stdout.trim();
     try { cast('wallet', 'verify', '--address', b.signer, '--no-hash', rec.hash, sig); } catch { stop('the signature is not from the signer over the staged hash. Not kept.'); }
     writeFileSync(out, sig + '\n'); rec.signed = sig; rec.local.signatureFile = out; save(rec);
-    console.log(`   signed; the signature is from ${b.signer} over the staged hash\n${sig}\n   written to ${out}. csign posts it nowhere: send it where it is needed.`);
+    console.log(`   signed; the signature is from ${b.signer} over the staged hash\n${sig}\n   written to ${out}.${safe ? '' : ' csign posts it nowhere: send it where it is needed.'}`);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
+  if (!safe) return;
+  if (o['no-publish']) { console.log(`next:  csign publish ${rec.id}   (posts the signature to Safe's service)`); return; }
+  return cmdPublish({ _: [rec.id] });
+}
+// The request that puts an owner's signature on a Safe message at Safe's service: a new message carries the message
+// itself (text, or the typed data) and the service works out the hash; a known one gets the signature added.
+export function safeMessageRequest(api, rec, known) {
+  const b = rec.bundle;
+  return known ? { url: `${api}/v1/messages/${rec.hash}/signatures/`, body: { signature: rec.signed } }
+    : { url: `${api}/v1/safes/${b.safe}/messages/`, body: { message: b.typed || T.utf8Text(b.message), signature: rec.signed } };
 }
 async function cmdSign(o) {
   const rec = load(o._[0]); const b = rec.bundle;
   const w = walletOf(o, rec);
-  if (b.kind === 'typed-data') return signTyped(rec, o, w);
+  if (['typed-data', 'message', 'safe-message'].includes(b.kind)) return signTyped(rec, o, w);
   const c = chainOf(rec.local.chain); const rpc = c.rpc[0];
   if (rec.signed && !o.force) stop(rec.published ? 'already signed and published' : 'already signed; use `csign publish`');
   if (b.kind === 'tx') {
@@ -399,7 +481,17 @@ async function cmdSend(o) {
 // ---------- publish ----------
 function cmdPublish(o) {
   const rec = load(o._[0]); const b = rec.bundle;
-  if (b.kind === 'typed-data') stop(`a typed data signature has no one place to go, so csign does not post it.${rec.signed ? ` It is in ${rec.local.signatureFile}.` : ' Sign it first: csign sign ' + rec.id}`);
+  if (b.kind === 'typed-data' || b.kind === 'message') stop(`a ${b.kind === 'message' ? 'message' : 'typed data'} signature has no one place to go, so csign does not post it.${rec.signed ? ` It is in ${rec.local.signatureFile}.` : ' Sign it first: csign sign ' + rec.id}`);
+  if (b.kind === 'safe-message') {
+    if (!rec.signed) stop('not signed yet'); const c = chainOf(rec.local.chain);
+    if (!c.safe) stop(`Safe's service does not cover ${rec.local.chain}, so the signature was not posted. It is in ${rec.local.signatureFile}.`);
+    const api = `https://api.safe.global/tx-service/${c.safe}/api`;
+    const head = spawnSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '-m', '20', `${api}/v1/messages/${rec.hash}/`], { encoding: 'utf8' }).stdout;
+    const q = safeMessageRequest(api, rec, head === '200');
+    const r = spawnSync('curl', ['-s', '-m', '30', '-o', '/dev/stderr', '-w', '%{http_code}', '-X', 'POST', '-H', 'content-type: application/json', '--data', JSON.stringify(q.body), q.url], { encoding: 'utf8' });
+    if (r.stdout !== '201') stop(`Safe's service answered HTTP ${r.stdout || 'nothing'}: ${(r.stderr || '').slice(0, 400)}\nThe signature is kept in ${rec.local.signatureFile}: \`csign publish ${rec.id}\` tries again.`);
+    console.log(head === '200' ? 'signature added to the Safe message' : 'Safe message created with this signature'); rec.published = { at: new Date().toISOString() }; save(rec); return;
+  }
   const c = chainOf(rec.local.chain); const rpc = c.rpc[0];
   if (!rec.signed) stop('not signed yet');
   if (b.kind === 'tx') {
@@ -425,7 +517,7 @@ function cmdPublish(o) {
 }
 function cmdList() {
   for (const f of readdirSync(DIR).filter((x) => /^[0-9a-f]{12}\.json$/.test(x))) { const r = JSON.parse(readFileSync(join(DIR, f), 'utf8'));
-    console.log(`${r.id}  ${r.bundle.kind.padEnd(10)} ${r.local.chain.padEnd(8)} ${r.published ? 'published' : r.signed ? 'signed   ' : 'staged   '} ${r.local.stagedAt}  ${r.local.call || r.local.safeTxHash || r.local.request || ''}`); }
+    console.log(`${r.id}  ${r.bundle.kind.padEnd(12)} ${r.local.chain.padEnd(8)} ${r.published ? 'published' : r.signed ? 'signed   ' : 'staged   '} ${r.local.stagedAt}  ${r.local.call || r.local.safeTxHash || r.local.request || ''}`); }
 }
 
 const HELP = `csign stage tx --chain <eth|base|bnb|xlayer|genlayer> --from <addr> --to <addr> [--value 0.1ether] [--sig 'f(type,..)' -- args..] [--data 0x..] [--path "m/44'/60'/1'/0/0"]
@@ -438,7 +530,10 @@ csign send --chain <c> --from <addr> --to <addr> [..as stage tx..]            st
 csign show <id> [--frames] [--chunk n] [--ms 220]                            only the QR (or the frames as text), nothing signed;
                                                                             the code is sized to fit the window unless --chunk is given
 csign sign <id> [--no-publish] [--no-show]                                   one flow: QR on screen while the Ledger waits; signs, checks the result, publishes
-csign sign <id> [--out <file>]                                               for typed data: signs, checks, writes the signature (default next to the record)
+csign stage message --signer <addr> [--path ..] (--text "…" | --file <path> | --hex 0x..)            sign a message (EIP-191, personal_sign)
+csign stage safe-message --chain <c> --safe <addr> --signer <owner> [--path ..] (--text "…" | --file <path> | --hex 0x.. | --typed-data <file>)
+                                                                            sign a message in a Safe's name as an owner; csign sign posts it to Safe's service
+csign sign <id> [--out <file>]                                               for typed data and messages: signs, checks, writes the signature (default next to the record)
 csign publish <id>
 csign list
 csign ledger [--path "m/44'/60'/1'/0/0"]   connected Ledgers: app version, blind signing, address at the path (reads only)

@@ -468,6 +468,101 @@ if (dir) {
   const sp = csign('stage', 'typed-data', '--signer', keyAddr, spoiled);
   ok(sp.status === 1 && /does not define: memo/.test(sp.stderr) && !/staged/.test(sp.stdout), 'csign stage refuses a file with a field its type does not define');
 }
+// Messages (EIP-191), Safe messages, permits and Safe rejections. Signing uses a throwaway key made for this run.
+{
+  console.log('\nmessages, Safe messages, permits, rejections');
+  const T = await import('../cli/typed.mjs'); const { safeMessageRequest, frames } = await import('../cli/csign.mjs');
+  const { hashMessage, hashTypedData, recoverAddress: recover } = await import('viem');
+  const { mkdtempSync, writeFileSync, readdirSync: ls, mkdirSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { spawnSync } = await import('node:child_process');
+  const kdir = mkdtempSync(join(tmpdir(), 'cs-key-')); const pw = join(kdir, 'pw'); writeFileSync(pw, 'throwaway');
+  const made = execFileSync('cast', ['wallet', 'new', kdir], { encoding: 'utf8', env: { ...process.env, CAST_PASSWORD: 'throwaway' } });
+  const keyAddr = getAddress(/Address:\s*(0x[0-9a-fA-F]{40})/.exec(made)[1]); const keyFile = join(kdir, ls(kdir).find((f) => f !== 'pw'));
+  const home = mkdtempSync(join(tmpdir(), 'cs-home-')); const env = { ...process.env, COUNTERSIGN_HOME: home };
+  const csign = (...a) => spawnSync(process.execPath, [fileURLToPath(new URL('../cli/csign.mjs', import.meta.url)), ...a], { encoding: 'utf8', env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const hex = (s) => '0x' + Buffer.from(s, 'utf8').toString('hex');
+  // EIP-191: the three implementations agree, for text, for text that looks like hex, and for bytes that are not text.
+  for (const [label, m] of [['text', hex('Hello')], ['text that starts with 0x', hex('0x1234')], ['several lines', hex('Sign in\nNonce: 7')], ['bytes that are not text', '0xff00fe']]) {
+    ok(C.eip191Hash(m) === T.eip191Hash(m) && C.eip191Hash(m) === hashMessage({ raw: m }), `EIP-191 ${label}: CLI, verifier and viem agree`);
+  }
+  ok(C.messageText(hex('Hello')) === 'Hello' && C.messageText(hex('a\nb')) === 'a\nb' && C.messageText('0xff00') === null && C.messageText(hex('a\u202eb')) === null && C.messageText(hex('a\u0007b')) === null, 'a message is shown as text only when it is UTF-8 with nothing hidden');
+  for (const [label, args, expect] of [['--text', ['--text', 'Hello'], hex('Hello')], ['--text that looks like hex', ['--text', '0x1234'], hex('0x1234')], ['--hex, not text', ['--hex', '0xFF00FE'], '0xff00fe']]) {
+    const st = csign('stage', 'message', '--signer', keyAddr, '--keystore', keyFile, '--password-file', pw, ...args); const id = /staged ([0-9a-f]{12})/.exec(st.stdout)?.[1];
+    if (!id) { ok(false, `message ${label}: not staged: ${st.stderr}`); continue; }
+    const rec = JSON.parse(readFileSync(join(home, 'bundles', id + '.json'), 'utf8'));
+    const col = new C.Collector(); frames(rec, 120).forEach((f) => col.add(f)); const back = await C.inflatePayload(col.payload(), async (x) => new Uint8Array(inflateRawSync(x)));
+    const sg = csign('sign', id, '--no-show'); const sig = /^(0x[0-9a-f]{130})$/m.exec(sg.stdout)?.[1];
+    ok(rec.bundle.message === expect && back.message === expect && rec.hash === C.eip191Hash(expect) && sig && (await recover({ hash: rec.hash, signature: sig })) === keyAddr,
+      `message ${label}: the bundle carries the exact bytes, the phone gets them, and the signature recovers to the signer over their EIP-191 hash`);
+  }
+  ok(csign('stage', 'message', '--signer', keyAddr, '--text', 'a', '--hex', '0x61').status === 1 && csign('stage', 'message', '--signer', keyAddr, '--hex', '0x6').status === 1, 'stage message refuses two sources or broken hex');
+  const refused = (b) => { try { C.validateBundle(b); return false; } catch { return true; } };
+  ok(refused({ v: 1, kind: 'message', signer: keyAddr, message: '0x' }) && refused({ v: 1, kind: 'message', signer: keyAddr, message: 'Hello' }) && refused({ v: 1, kind: 'message', signer: keyAddr, message: '0x61', note: 'x' }) && refused({ v: 1, kind: 'message', signer: keyAddr, message: '0x61', chainId: 1 }), 'a message bundle that is empty, not hex, or carries another field is refused');
+
+  // Safe messages: the hash the verifier computes equals the one the Safe computes on chain (Safe 1.3.0 and 1.5.0).
+  const typedInner = T.normalizeTyped({ types: { EIP712Domain: [{ name: 'name', type: 'string' }, { name: 'chainId', type: 'uint256' }], Note: [{ name: 'text', type: 'string' }] }, primaryType: 'Note', domain: { name: 'Test', chainId: 1 }, message: { text: 'hi' } });
+  for (const safe of ['0x11cAFf65716cCA5C8E1504f9d3ed4539F4Cd187b', '0x028f4D460bDdecEa1fD49310205Ac600d0C28176']) {
+    for (const [label, inner] of [['text', { message: hex('Hello from the Safe') }], ['typed data', { typed: typedInner }]]) {
+      try {
+        const b = C.validateBundle({ v: 1, kind: 'safe-message', chainId: 1, safe, signer: keyAddr, ...inner }); const h = C.safeMessageHashes(b);
+        const onchain = read(1, 'call', safe, 'getMessageHash(bytes)(bytes32)', h.inner);
+        const outer = T.typedHashes(T.safeMessageTyped(1, safe, inner.typed ? T.typedHashes(inner.typed).digest : T.eip191Hash(inner.message)));
+        ok(onchain === h.digest && outer.digest === h.digest && outer.domainHash === h.domainHash && outer.messageHash === h.messageHash && h.inner === (inner.typed ? hashTypedData({ ...inner.typed, domain: { ...inner.typed.domain, chainId: 1n } }) : hashMessage({ raw: inner.message })),
+          `Safe ${safe.slice(0, 8)}… (${read(1, 'call', safe, 'VERSION()(string)').replace(/"/g, '')}), ${label}: the Safe's own getMessageHash equals the verifier's and the CLI's`);
+      } catch (e) { ok(false, `Safe message ${safe.slice(0, 8)}… ${label}: ${e.message.split('\n')[0]}`); }
+    }
+  }
+  ok(refused({ v: 1, kind: 'safe-message', chainId: 1, safe: keyAddr, signer: keyAddr, message: '0x61', typed: typedInner }) && refused({ v: 1, kind: 'safe-message', chainId: 1, safe: keyAddr, signer: keyAddr }) && refused({ v: 1, kind: 'safe-message', safe: keyAddr, signer: keyAddr, message: '0x61' }), 'a Safe message bundle with both inner forms, neither, or no chain is refused');
+  // Stage against a real Safe and owner (nothing is signed), then sign a record made for the throwaway key, holding it back from Safe's service.
+  const owner = '0x5A51c6BcBCE65492aB7EAe3D49289cF841f7D4D6', safe13 = '0x11cAFf65716cCA5C8E1504f9d3ed4539F4Cd187b';
+  const st = csign('stage', 'safe-message', '--chain', 'eth', '--safe', safe13, '--signer', owner, '--text', 'Hello from the Safe'); const sid = /staged ([0-9a-f]{12})/.exec(st.stdout)?.[1];
+  if (/could not be asked/.test(st.stderr)) { unread++; console.log('  (not checked: csign stage safe-message asks every node of the chain, and one refused: ' + st.stderr.trim().split('\n')[0].slice(0, 160) + ')'); }
+  else ok(st.status === 0 && sid && /computed by the Safe on chain/.test(st.stdout), 'csign stage safe-message checks the hash against the Safe on chain' + (st.status ? ': ' + st.stderr.trim() : ''));
+  ok(csign('stage', 'safe-message', '--chain', 'eth', '--safe', safe13, '--signer', keyAddr, '--text', 'x').status === 1, 'stage safe-message refuses a signer that is not an owner');
+  ok(csign('stage', 'safe-message', '--chain', 'eth', '--safe', safe13, '--signer', owner, '--hex', '0xff00').status === 1, "stage safe-message refuses bytes that are not text: Safe's service takes text only");
+  {
+    const b = { v: 1, kind: 'safe-message', chainId: 1, safe: safe13, signer: keyAddr, message: hex('Hello from the Safe') }; const h = C.safeMessageHashes(b);
+    const rec = { id: h.digest.slice(2, 14), hash: h.digest, bundle: b, local: { chain: 'eth', wallet: { keystore: keyFile, 'password-file': pw }, stagedAt: new Date().toISOString(), inner: h.inner } };
+    mkdirSync(join(home, 'bundles'), { recursive: true }); writeFileSync(join(home, 'bundles', rec.id + '.json'), JSON.stringify(rec));
+    const sg = csign('sign', rec.id, '--no-show', '--no-publish'); const sig = /^(0x[0-9a-f]{130})$/m.exec(sg.stdout)?.[1];
+    ok(sg.status === 0 && sig && (await recover({ hash: h.digest, signature: sig })) === keyAddr && /csign publish/.test(sg.stdout), 'csign sign on a Safe message: the signature recovers over the Safe message hash; --no-publish holds it');
+    const signed = JSON.parse(readFileSync(join(home, 'bundles', rec.id + '.json'), 'utf8')); const api = 'https://api.safe.global/tx-service/eth/api';
+    const fresh = safeMessageRequest(api, signed, false), known = safeMessageRequest(api, signed, true);
+    ok(fresh.url === `${api}/v1/safes/${safe13}/messages/` && fresh.body.message === 'Hello from the Safe' && fresh.body.signature === sig && Object.keys(fresh.body).length === 2, 'a new Safe message is posted with the text itself and the signature (built, not sent)');
+    ok(known.url === `${api}/v1/messages/${h.digest}/signatures/` && JSON.stringify(known.body) === JSON.stringify({ signature: sig }), 'a known Safe message gets the signature added (built, not sent)');
+    const tb = { ...b, typed: typedInner }; delete tb.message;
+    ok(safeMessageRequest(api, { ...signed, bundle: tb }, false).body.message === typedInner, 'typed data inside a Safe message is posted as the typed data object');
+  }
+
+  // Permits: recognised by exact shape, Permit2 also by its address; a look-alike is flagged, not trusted.
+  const P2 = C.PERMIT2, tok = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', sp = '0x52908400098527886E0F7030069857D2E4169EE7';
+  const D3 = [{ name: 'name', type: 'string' }, { name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' }];
+  const fields = (...xs) => xs.map((x) => ({ name: x.split(' ')[1], type: x.split(' ')[0] }));
+  const cases = {
+    erc2612: { types: { EIP712Domain: [D3[0], { name: 'version', type: 'string' }, D3[1], D3[2]], Permit: fields('address owner', 'address spender', 'uint256 value', 'uint256 nonce', 'uint256 deadline') }, primaryType: 'Permit',
+      domain: { name: 'USD Coin', version: '2', chainId: 1, verifyingContract: tok }, message: { owner: keyAddr, spender: sp, value: (2n ** 256n - 1n).toString(), nonce: 0, deadline: 0 } },
+    dai: { types: { EIP712Domain: [D3[0], { name: 'version', type: 'string' }, D3[1], D3[2]], Permit: fields('address holder', 'address spender', 'uint256 nonce', 'uint256 expiry', 'bool allowed') }, primaryType: 'Permit',
+      domain: { name: 'Dai Stablecoin', version: '1', chainId: 1, verifyingContract: '0x6B175474E89094C44Da98b954EedeAC495271d0F' }, message: { holder: keyAddr, spender: sp, nonce: 0, expiry: 0, allowed: true } },
+    'permit2-allowance': { types: { EIP712Domain: D3, PermitSingle: fields('PermitDetails details', 'address spender', 'uint256 sigDeadline'), PermitDetails: fields('address token', 'uint160 amount', 'uint48 expiration', 'uint48 nonce') }, primaryType: 'PermitSingle',
+      domain: { name: 'Permit2', chainId: 1, verifyingContract: P2 }, message: { details: { token: tok, amount: (2n ** 160n - 1n).toString(), expiration: 0, nonce: 0 }, spender: sp, sigDeadline: 1900000000 } },
+    'permit2-transfer': { types: { EIP712Domain: D3, PermitBatchTransferFrom: fields('TokenPermissions[] permitted', 'address spender', 'uint256 nonce', 'uint256 deadline'), TokenPermissions: fields('address token', 'uint256 amount') }, primaryType: 'PermitBatchTransferFrom',
+      domain: { name: 'Permit2', chainId: 1, verifyingContract: P2 }, message: { permitted: [{ token: tok, amount: '1000000' }, { token: P2, amount: '5' }], spender: sp, nonce: 1, deadline: 1900000000 } },
+  };
+  const got = Object.fromEntries(Object.entries(cases).map(([k, t]) => [k, C.permitOf(T.normalizeTyped(t))]));
+  ok(got.erc2612?.kind === 'erc2612' && got.erc2612.unlimited && got.erc2612.token === tok && got.erc2612.spender === sp && got.erc2612.deadline === '0', 'ERC-2612: token from the domain, spender, an unlimited amount and a zero deadline are read');
+  ok(got.dai?.kind === 'dai' && got.dai.allowed === true && got.dai.expiry === '0', "DAI's permit: allowed and expiry are read");
+  ok(got['permit2-allowance']?.kind === 'permit2-allowance' && got['permit2-allowance'].items[0].unlimited && got['permit2-allowance'].items[0].expiration === '0', 'Permit2 allowance: the uint160 maximum counts as unlimited; expiration 0 is read');
+  ok(got['permit2-transfer']?.kind === 'permit2-transfer' && got['permit2-transfer'].items.length === 2 && got['permit2-transfer'].items[0].amount === '1000000' && !got['permit2-transfer'].items[0].unlimited, 'Permit2 batch transfer: every token and amount is read');
+  const fake = T.normalizeTyped({ ...cases['permit2-allowance'], domain: { ...cases['permit2-allowance'].domain, verifyingContract: sp } });
+  ok(C.permitOf(fake)?.lookalike === true && T.permitSummary(fake) === null, 'the Permit2 shape under another contract is flagged as a look-alike on the phone and not summarised by the CLI');
+  ok(Object.keys(cases).every((k) => T.permitSummary(T.normalizeTyped(cases[k]))?.spender === sp), 'the CLI summarises the same four permits');
+
+  // The calldata digest Trezor Safe 5 and 7 show: keccak256(uint256 length, data), checked with viem's encoder.
+  const { keccak256, encodePacked } = await import('viem');
+  ok(['0xa9059cbb' + '00'.repeat(64), '0x01', '0x' + 'ab'.repeat(5000)].every((d) => C.calldataDigest(d) === keccak256(encodePacked(['uint256', 'bytes'], [BigInt((d.length - 2) / 2), d]))), 'the ERC-8213 data digest is keccak256 of the length as 32 bytes and the data');
+  // Rejections: an empty Safe transaction to the Safe itself.
+  const rej = { to: safe13, value: '0', data: '0x', operation: 0, nonce: '5' };
+  ok(C.isRejection(safe13, rej) && !C.isRejection(safe13, { ...rej, value: '1' }) && !C.isRejection(safe13, { ...rej, data: '0x00' }) && !C.isRejection(safe13, { ...rej, to: sp }) && !C.isRejection(safe13, { ...rej, operation: 1 }), 'a rejection is recognised only in its exact form');
+}
 // The verifier's folder address, worked out by web/ipfs.mjs, against ipfs-unixfs-importer 17.1.1 with kubo's
 // CIDv1 settings (raw leaves, 256 KiB pieces, balanced, 174 links). The reference addresses were made once with
 // that package; it is not a dependency here. Folders of three files, the largest just under, at and over one block.

@@ -59,13 +59,22 @@ export function validateBundle(b) {
   need(b && typeof b === 'object', 'not an object');
   need(b.v === 1, 'unknown version');
   const allowed = { tx: ['v', 'kind', 'chainId', 'from', 'to', 'value', 'data', 'nonce', 'gasLimit', 'maxFeePerGas', 'maxPriorityFeePerGas'],
-    'safe-sign': ['v', 'kind', 'chainId', 'safe', 'signer', 'safeTx'], 'typed-data': ['v', 'kind', 'signer', 'typed'] }[b.kind];
+    'safe-sign': ['v', 'kind', 'chainId', 'safe', 'signer', 'safeTx'], 'typed-data': ['v', 'kind', 'signer', 'typed'], message: ['v', 'kind', 'signer', 'message'],
+    'safe-message': ['v', 'kind', 'chainId', 'safe', 'signer', b.typed === undefined ? 'message' : 'typed'] }[b.kind];
   need(allowed, 'unknown kind');
   // Unknown fields are refused, so no free text can ride along with the transaction.
   for (const k of Object.keys(b)) need(allowed.includes(k), 'unexpected field ' + k);
   // Typed data names its chain inside its domain, if at all.
   if (b.kind === 'typed-data') { need(ADDR.test(b.signer), 'signer'); validateTyped(b.typed); return b; }
+  // A message is carried as hex, whatever it holds, so what is signed is exact to the byte.
+  const msgOk = (m) => need(typeof m === 'string' && HEX.test(m) && m.length > 2 && m.length <= 2 + 2 * 16384, 'message: non-empty hex, at most 16384 bytes');
+  if (b.kind === 'message') { need(ADDR.test(b.signer), 'signer'); msgOk(b.message); return b; }
   need(Number.isSafeInteger(b.chainId) && b.chainId > 0, 'chainId');
+  if (b.kind === 'safe-message') { // exactly one inner message: text as hex, or typed data
+    need(ADDR.test(b.safe) && ADDR.test(b.signer), 'safe/signer');
+    if (b.typed === undefined) msgOk(b.message); else validateTyped(b.typed);
+    return b;
+  }
   if (b.kind === 'tx') {
     // to === null is a contract creation: no recipient, the data is the code to deploy.
     need(ADDR.test(b.from) && (b.to === null || ADDR.test(b.to)), 'from/to');
@@ -207,6 +216,63 @@ export function safeDelegate(t) {
   const hour = Number(t.message.totp) * 3600e3; if (!Number.isSafeInteger(hour)) return null;
   return { delegate: getAddress(t.message.delegateAddress), chainId: Number(t.domain.chainId), from: new Date(hour), to: new Date(hour + 3599e3) };
 }
+
+// ---------- messages (EIP-191) and Safe messages ----------
+// What personal_sign signs: keccak256("\x19Ethereum Signed Message:\n" + length in decimal + the bytes).
+export const eip191Hash = (hex) => { const m = hexToBytes(hex); return keccak(concat(utf8('\x19Ethereum Signed Message:\n' + m.length), m)); };
+// Text when the bytes are UTF-8 with nothing hidden: no control characters other than line breaks and tabs, no
+// characters that reorder or hide text. Otherwise null, and the page shows hex.
+export function messageText(hex) {
+  let s; try { s = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(hexToBytes(hex)); } catch { return null; }
+  return /[^\P{Cc}\n\t]|[\p{Cf}\p{Zl}\p{Zp}]/u.test(s) ? null : s;
+}
+// A Safe message: the owner signs SafeMessage(bytes message) under the Safe's domain, where message is the inner
+// hash (EIP-191 of the text, or the EIP-712 signed hash of typed data). As Safe's CompatibilityFallbackHandler.
+export const safeMessageTyped = (chainId, safe, inner) => ({ types: { EIP712Domain: [{ name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' }], SafeMessage: [{ name: 'message', type: 'bytes' }] },
+  primaryType: 'SafeMessage', domain: { chainId: String(chainId), verifyingContract: safe }, message: { message: inner } });
+export function safeMessageHashes(b) {
+  const inner = b.typed ? typedHashes(b.typed).digest : eip191Hash(b.message);
+  return { inner, ...typedHashes(safeMessageTyped(b.chainId, b.safe, inner)) };
+}
+// A Safe transaction that does nothing, sent to the Safe itself: how the Safe app rejects (replaces) a queued one.
+export const isRejection = (safe, s) => !!s && getAddress(s.to) === getAddress(safe) && String(s.value) === '0' && strip(s.data || '0x') === '' && Number(s.operation) === 0;
+
+// ---------- permits ----------
+// Typed data that gives a spender the right to move tokens. Recognised only by exact shape; Permit2 also by its
+// contract address. Returns null for anything else, or { lookalike } for a Permit2 shape under another domain.
+export const PERMIT2 = '0x000000000022D473030F116dDEE9F6B43aC78BA3';
+const MAX160 = (1n << 160n) - 1n, MAX256 = (1n << 256n) - 1n;
+const shape = (fs, want) => Array.isArray(fs) && fs.length === want.length && fs.every((f, i) => `${f.type} ${f.name}` === want[i]);
+const PERMIT2_TYPES = {
+  PermitSingle: { PermitSingle: ['PermitDetails details', 'address spender', 'uint256 sigDeadline'], PermitDetails: ['address token', 'uint160 amount', 'uint48 expiration', 'uint48 nonce'] },
+  PermitBatch: { PermitBatch: ['PermitDetails[] details', 'address spender', 'uint256 sigDeadline'], PermitDetails: ['address token', 'uint160 amount', 'uint48 expiration', 'uint48 nonce'] },
+  PermitTransferFrom: { PermitTransferFrom: ['TokenPermissions permitted', 'address spender', 'uint256 nonce', 'uint256 deadline'], TokenPermissions: ['address token', 'uint256 amount'] },
+  PermitBatchTransferFrom: { PermitBatchTransferFrom: ['TokenPermissions[] permitted', 'address spender', 'uint256 nonce', 'uint256 deadline'], TokenPermissions: ['address token', 'uint256 amount'] },
+};
+export function permitOf(t) {
+  const types = t.types; const m = t.message; const names = Object.keys(types).filter((n) => n !== 'EIP712Domain');
+  const amt = (v, max) => ({ amount: v, unlimited: BigInt(v) === max });
+  if (names.length === 1 && t.primaryType === 'Permit' && t.domain.verifyingContract) {
+    if (shape(types.Permit, ['address owner', 'address spender', 'uint256 value', 'uint256 nonce', 'uint256 deadline']))
+      return { kind: 'erc2612', token: getAddress(t.domain.verifyingContract), owner: getAddress(m.owner), spender: getAddress(m.spender), ...amt(m.value, MAX256), deadline: m.deadline };
+    if (shape(types.Permit, ['address holder', 'address spender', 'uint256 nonce', 'uint256 expiry', 'bool allowed'])) // DAI's own permit
+      return { kind: 'dai', token: getAddress(t.domain.verifyingContract), owner: getAddress(m.holder), spender: getAddress(m.spender), allowed: m.allowed, expiry: m.expiry };
+  }
+  const want = PERMIT2_TYPES[t.primaryType];
+  if (!want || names.length !== 2 || !Object.entries(want).every(([n, fs]) => shape(types[n], fs))) return null;
+  const d = t.domain;
+  if (!(shape(types.EIP712Domain, ['string name', 'uint256 chainId', 'address verifyingContract']) && d.name === 'Permit2' && getAddress(d.verifyingContract) === PERMIT2)) return { lookalike: true };
+  if (t.primaryType.startsWith('PermitBatchT') || t.primaryType === 'PermitTransferFrom') {
+    const ps = Array.isArray(m.permitted) ? m.permitted : [m.permitted];
+    return { kind: 'permit2-transfer', spender: getAddress(m.spender), deadline: m.deadline, items: ps.map((p) => ({ token: getAddress(p.token), ...amt(p.amount, MAX256) })) };
+  }
+  const ds = Array.isArray(m.details) ? m.details : [m.details];
+  return { kind: 'permit2-allowance', spender: getAddress(m.spender), deadline: m.sigDeadline, items: ds.map((x) => ({ token: getAddress(x.token), ...amt(x.amount, MAX160), expiration: x.expiration })) };
+}
+
+// The calldata digest of ERC-8213: keccak256(data length as 32 bytes, then the data). Trezor Safe 5 and 7 show it under
+// "View data and hash" (trezor-firmware core/src/apps/ethereum/helpers.py).
+export const calldataDigest = (data) => keccak('0x' + word((data.length - 2) / 2) + strip(data));
 
 // Six digits the person types back into the signing tool. It proves the verifier was used, nothing more.
 export function confirmCode(hash) {
