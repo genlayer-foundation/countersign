@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
 import { recoverAddress, getAddress } from 'viem';
 import * as C from '../web/src/core.js';
 
+// csign sign without a terminal opens its QR in a window; in the tests nothing is opened unless a test says so.
+process.env.COUNTERSIGN_OPENER ??= '';
 let pass = 0, fail = 0;
 const ok = (cond, msg) => { if (cond) { pass++; console.log('  ok   ' + msg); } else { fail++; console.log('  FAIL ' + msg); } };
 const cast = (...a) => execFileSync('cast', a, { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -251,6 +253,23 @@ if (dir) {
   const { existsSync } = await import('node:fs');
   const dist = new URL('../web/dist/verify/index.html', import.meta.url), pub = new URL('../web/page-hash.txt', import.meta.url);
   if (existsSync(dist)) ok(createHash('sha256').update(readFileSync(dist)).digest('hex') === readFileSync(pub, 'utf8').trim(), 'web/page-hash.txt equals the hash of the built page');
+}
+// Every place the page fetches from must be allowed by its content policy, or the browser blocks the request and the
+// check it serves cannot be made. Node does not enforce the policy, so it is read from the built page: the chains'
+// nodes, the Blockscout hosts, and every other https address in the page's source except the ones it only links to.
+function unreachable(html, src) {
+  const policy = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1] || '';
+  const allowed = new Set((/connect-src ([^;]+)/.exec(policy)?.[1] || '').trim().split(/\s+/));
+  const links = new Set(['https://github.com', 'https://countersign.genlayer.foundation']);
+  const wanted = new Set([...Object.values(C.CHAINS).flatMap((c) => c.rpc.map((u) => new URL(u).origin)), ...Object.values(C.BLOCKSCOUT).map((h) => 'https://' + h),
+    ...[...src.matchAll(/https:\/\/[a-z0-9.-]+\.[a-z]+/g)].map((m) => m[0]).filter((o) => !links.has(o))]);
+  return [...wanted].filter((o) => !allowed.has(o)).sort();
+}
+{
+  const { existsSync } = await import('node:fs'); const dist = new URL('../web/dist/verify/index.html', import.meta.url);
+  const src = ['main.js', 'core.js'].map((f) => readFileSync(new URL('../web/src/' + f, import.meta.url), 'utf8')).join('\n');
+  if (existsSync(dist)) { const miss = unreachable(readFileSync(dist, 'utf8'), src); ok(!miss.length, `the built page's content policy allows every address it fetches from${miss.length ? ': NOT ' + miss.join(' ') : ''}`); }
+  else console.log('  (skipped: no built page; npm run build first)');
 }
 // Lookups from the phone. A batch names many contracts; a source that does not cover the chain, refuses, or
 // never answers must be asked once for the whole transaction, not once per contract.
@@ -697,7 +716,8 @@ if (dir) {
   console.log('\nchains');
   const { CHAINS: CLI } = await import('../cli/csign.mjs');
   const SAFE = { 1: 'eth', 8453: 'base', 56: 'bnb', 196: 'okb', 42424242: 'genlayer', 42161: 'arb1', 10: 'oeth', 137: 'pol', 100: 'gno', 43114: 'avax', 59144: 'linea', 534352: 'scr', 324: 'zksync',
-    42220: 'celo', 5000: 'mantle', 146: 'sonic', 130: 'unichain', 480: 'wc', 80094: 'berachain', 57073: 'ink', 143: 'monad' }; // checked 19 Dec 2026
+    42220: 'celo', 5000: 'mantle', 146: 'sonic', 130: 'unichain', 480: 'wc', 80094: 'berachain', 57073: 'ink', 143: 'monad',
+    11155111: 'sep', 84532: 'basesep' }; // checked 19 Dec 2026; the testnets 20 Dec 2026
   const ids = Object.values(CLI).map((c) => c.id);
   ok(new Set(ids).size === ids.length, `${ids.length} chains, no id twice`);
   ok(Object.entries(CLI).every(([k, c]) => C.CHAINS[c.id]?.name && C.CHAINS[c.id].rpc.length), 'the phone knows every chain by name, with nodes to read from');
@@ -721,6 +741,23 @@ if (dir) {
   ok(r2.status === 1 && /not on chain 5/.test(r2.stderr), 'a node on another chain than the one named is refused');
   const r3 = run('--chain', 'zksync', '--create', '--data', '0x6080');
   ok(r3.status === 1 && /--create is not handled on zksync/.test(r3.stderr), '--create is refused on zkSync Era');
+  // Testnets: named on the phone as testnets everywhere the chain is named, listed apart by the command, found by name and by id.
+  const tests = Object.entries(CLI).filter(([, c]) => c.testnet);
+  ok(JSON.stringify(tests.map(([k, c]) => [k, c.id])) === JSON.stringify([['sepolia', 11155111], ['base-sepolia', 84532]]), 'the testnets are sepolia (11155111) and base-sepolia (84532)');
+  ok(Object.values(CLI).every((c) => /\(testnet\)$/.test(C.CHAINS[c.id].name) === !!c.testnet), 'the phone names a chain "(testnet)" exactly when it is a testnet');
+  ok(C.CHAINS[84532].name === 'Base Sepolia (testnet)' && C.CHAINS[11155111].name === 'Ethereum Sepolia (testnet)' && C.CHAINS[84532].coin === 'Sepolia ETH', 'Base Sepolia and Ethereum Sepolia are named so on the phone, with Sepolia ETH as their coin');
+  { const src = readFileSync(fileURLToPath(new URL('../web/src/main.js', import.meta.url)), 'utf8'); // the page names a chain only through CHAINS[..].name
+    const names = src.match(/CHAINS\[[^\]]+\]\??\.[a-z]+/g) || [];
+    ok(names.length >= 3 && /const chain = C\.CHAINS\[b\.chainId\]; const chainName = chain \? chain\.name/.test(src) && names.every((x) => /\.(name|coin|rpc)$/.test(x)) && !/'(Base|Ethereum|Sepolia)\b/.test(src), `the page names a chain only by its name in the list (${names.filter((x) => x.endsWith('.name')).length} places), never by a name of its own`); }
+  const help = spawnSync(process.execPath, [cli], { encoding: 'utf8' }).stdout;
+  ok(/^chains: eth, base,/m.test(help) && /^testnets: sepolia, base-sepolia$/m.test(help) && !/^chains: .*sepolia/m.test(help), '`csign` without arguments lists the testnets on their own line');
+  const r4 = run('--chain', 'goerli');
+  ok(r4.status === 1 && /testnets: sepolia, base-sepolia/.test(r4.stderr), 'an unknown name is refused with the testnets listed apart');
+  const { mkdtempSync: tmpHome } = await import('node:fs'); const { tmpdir: tmpRoot } = await import('node:os'); const home = tmpHome(join(tmpRoot(), 'cs-home-'));
+  for (const [name, id] of [['base-sepolia', 84532], ['84532', 84532], ['sepolia', 11155111], ['11155111', 11155111]]) {
+    const r = spawnSync(process.execPath, [cli, 'stage', 'tx', '--from', '0x0000000000000000000000000000000000000001', '--to', '0x0000000000000000000000000000000000000002', '--chain', name], { encoding: 'utf8', env: { ...process.env, COUNTERSIGN_HOME: home } }); // nothing is signed
+    ok(r.status === 0 && new RegExp(`tx on ${id === 84532 ? 'base-sepolia' : 'sepolia'},`).test(r.stdout), `--chain ${name} stages on ${id === 84532 ? 'base-sepolia' : 'sepolia'}` + (r.status ? ': ' + r.stderr.trim().split('\n').pop() : ''));
+  }
 }
 // Trezor route (cli/trezor.mjs). Nothing here reaches a device: a stand-in trezorctl on the PATH answers in the
 // formats trezorctl prints (python/src/trezorlib/cli/ethereum.py: sign-tx returns "Signed raw transaction:\n0x…",
@@ -785,6 +822,8 @@ if (dir) {
 const fs = require('fs'); const a = process.argv.slice(2), e = process.env;
 fs.appendFileSync(e.FAKE_LOG, JSON.stringify({ a, sid: e.TREZOR_SESSION_ID || null }) + '\\n');
 if (a[0] === '--version') { console.log('trezorctl, version 0.20.2'); process.exit(0); }
+if (e.FAKE_DELAY && a.some((x) => x.startsWith('sign'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(e.FAKE_DELAY)); // the person reading
+if (e.FAKE_MODE === 'hang' && a.some((x) => x.startsWith('sign'))) { setTimeout(() => process.exit(1), 20000); return; } // a device waiting for the person
 if (e.FAKE_MODE === 'busy') { console.log('Failed to connect: DeviceIsBusy (<usb1.USBDevice>)'); process.exit(1); }
 const out = (v) => console.log(JSON.stringify(v, null, 4));
 if (a.includes('get-session')) out('c2Vzc2lvbg==');
@@ -922,6 +961,54 @@ else process.exit(2);
       r = run(lrec(), { FAKE_ADDRESS: acct.address, FAKE_SIGNED: await acct.signTransaction({ type: 'legacy', nonce: 0, to, value: 1n, gas: 21000n, gasPrice: 100000000n }) });
       ok(r.status === 1 && !r.kept && /differs from the staged one/.test(r.stderr), 'a legacy transaction signed without the chain id is refused and not kept');
     }
+  }
+  // Without a terminal (as here: run by a program) the QR goes to a page in a window. The stand-in opener keeps a
+  // copy of the page and records the folder's and the file's permissions; the page must give back the staged bundle.
+  {
+    console.log('\nQR window');
+    const { statSync: st2, copyFileSync, existsSync: there } = await import('node:fs'); const jsQR = (await import('jsqr')).default; const { frames } = await import('../cli/csign.mjs');
+    const opened = join(work, 'opened'); const opener = join(work, 'opener');
+    put(opener, `#!${process.execPath}\nconst fs = require('fs'), p = require('path'); const f = process.argv[2];\nfs.copyFileSync(f, process.env.OPENED + '.html'); fs.writeFileSync(process.env.OPENED + '.json', JSON.stringify({ f, dir: fs.statSync(p.dirname(f)).mode & 0o777, file: fs.statSync(f).mode & 0o777 }));\n`);
+    const shown = () => { try { return { html: readFileSync(opened + '.html', 'utf8'), ...JSON.parse(readFileSync(opened + '.json', 'utf8')) }; } catch { return null; } };
+    const reset = () => { for (const x of ['.html', '.json']) try { writeFileSync(opened + x, ''); } catch {} };
+    const rec = recA(); reset();
+    const r = run(rec, { FAKE_ADDRESS: A.address, FAKE_SIG: sA, FAKE_DELAY: '2000', COUNTERSIGN_OPENER: opener, OPENED: opened }, ['--chunk', '60']);
+    const pg = shown(); const path = /QR window: (\S+)/.exec(r.stdout)?.[1];
+    ok(r.status === 0 && r.kept && pg && path === pg.f, 'no terminal, Trezor: the QR page is written, its path printed and handed to the opener; the signature is kept');
+    ok(pg && pg.dir === 0o700 && pg.file === 0o600, `the page sits in a private folder (${pg?.dir.toString(8)}) as a private file (${pg?.file.toString(8)})`);
+    ok(path && !there(path) && !there(join(path, '..')), 'the page and its folder are gone after signing');
+    const html = pg?.html || ''; const csp = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1] || '';
+    ok(/^default-src 'none'; style-src 'sha256-[^']+'; script-src 'sha256-[^']+'; img-src 'none'; base-uri 'none'; form-action 'none'$/.test(csp) && !/https?:|\/\/|src=|href=|url\(|@import/i.test(html.replace(/<meta http-equiv[^>]+>/, '')), 'the page loads nothing: default-src none, its own script and style by hash, no address in it');
+    const ss = (tag) => [...html.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`);
+    ok(ss('style').length === 1 && csp.includes(ss('style')[0]) && ss('script').length === 1 && csp.includes(ss('script')[0]), 'the hashes in the policy are those of its one style and one script');
+    // Read each drawn frame back from its modules, as a camera would: pixels, the page's QR reader, the frame check.
+    const fr = frames(rec, 60); const svgs = [...html.matchAll(/<svg [^>]*viewBox="0 0 (\d+) \1"[^>]*>.*?<path fill="#000" d="([^"]*)"/g)];
+    const col = new C.Collector(); let readable = svgs.length === fr.length && fr.length > 1;
+    for (const [, side, d] of svgs) {
+      const n = Number(side), sc = 4, w = n * sc, px = new Uint8ClampedArray(w * w * 4).fill(255);
+      for (const [, x, y, len] of d.matchAll(/M(\d+) (\d+)h(\d+)v1h-\3z/g)) for (let k = 0; k < Number(len); k++) for (let dy = 0; dy < sc; dy++) for (let dx = 0; dx < sc; dx++) { const o2 = (((Number(y)) * sc + dy) * w + (Number(x) + k) * sc + dx) * 4; px[o2] = px[o2 + 1] = px[o2 + 2] = 0; }
+      const hit = jsQR(px, w, w); if (!hit) { readable = false; break; } col.add(hit.data);
+    }
+    let back = null; try { back = await C.inflatePayload(col.payload(), async (x) => new Uint8Array(inflateRawSync(x))); } catch {}
+    ok(readable && back && C.safeHashes(back.chainId, back.safe, back.safeTx).safeTxHash === rec.hash, `all ${fr.length} frames on the page read back to the staged Safe transaction (hash ${rec.hash.slice(0, 10)}…)`);
+    ok(/frame <span id="n">1<\/span> of \d+/.test(html) && /domain fields/.test(html) && /setInterval\(.*,220\);/.test(html), 'the page carries the note on what the device shows, a frame counter, and the terminal\'s pace');
+    // Cancelled while the device waits: Ctrl-C, or the process being stopped. The page goes either way.
+    const { spawn: spawnA } = await import('node:child_process');
+    for (const sig of ['SIGINT', 'SIGTERM']) {
+      reset(); writeFileSync(join(home, 'bundles', rec.id + '.json'), JSON.stringify(recA()));
+      const ch = spawnA(process.execPath, [csign, 'sign', rec.id, '--trezor', '--no-publish'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COUNTERSIGN_HOME: home, FAKE_LOG: log, FAKE_SUITE: '', FAKE_MODE: 'hang', FAKE_ADDRESS: A.address, COUNTERSIGN_OPENER: opener, OPENED: opened } });
+      let outp = ''; ch.stdout.on('data', (d) => (outp += d)); const ended = new Promise((res) => ch.on('exit', (code, s) => res(code ?? s)));
+      let p2 = null; for (let i = 0; i < 100 && !p2; i++) { await new Promise((res) => setTimeout(res, 100)); p2 = shown()?.f || null; }
+      const was = p2 && there(p2); await new Promise((res) => setTimeout(res, 300)); ch.kill(sig); const code = await ended;
+      ok(was && !there(p2) && !there(join(p2, '..')) && code !== 0, `cancelled with ${sig} while the device waits: the page was there, and is gone (exit ${code})`);
+    }
+    // --no-show: no QR anywhere, as before.
+    reset(); const ns = run(recA(), { FAKE_ADDRESS: A.address, FAKE_SIG: sA, COUNTERSIGN_OPENER: opener, OPENED: opened }, ['--no-show']);
+    ok(ns.status === 0 && ns.kept && !/QR window/.test(ns.stdout) && !shown(), '--no-show: no window, nothing opened');
+    // A signer with no screen of its own, and no terminal: refused before anything is signed.
+    reset(); writeFileSync(join(home, 'bundles', rec.id + '.json'), JSON.stringify(recA()));
+    const ks = spawnSync(process.execPath, [csign, 'sign', rec.id, '--keystore', join(work, 'no-such-keystore'), '--no-publish'], { encoding: 'utf8', env: { ...process.env, COUNTERSIGN_HOME: home } });
+    ok(ks.status === 1 && /no device screen to confirm on, and there is no terminal here/.test(ks.stderr) && new RegExp(`csign sign ${rec.id}\` yourself in a terminal`).test(ks.stderr) && !/QR window/.test(ks.stdout) && !JSON.parse(readFileSync(join(home, 'bundles', rec.id + '.json'), 'utf8')).signed, 'a keystore signer without a terminal is refused before signing, told to run csign sign in a terminal');
   }
 }
 if (unread) console.log(`\n${unread} read${unread === 1 ? '' : 's'} got no answer from any public node. Those failures come from the network: run the tests again.`);

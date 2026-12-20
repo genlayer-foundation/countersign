@@ -13,7 +13,7 @@ A hardware wallet that cannot decode a call shows only a hash. A hash proves not
 3. **Verify** (the page in `web/dist/verify/index.html`, on a phone). Recomputes the hash with its own code, decodes the call and any batch inside it, shows every address in full, and remembers which addresses this phone has checked before.
 4. **Sign** (`csign sign`). One flow: shows the QR while the hardware wallet waits with exactly the staged bytes; once approved on the device, keeps the result only if it equals the staged transaction field by field, and publishes it.
 
-It covers Ethereum, Base, BNB Chain, X Layer, the GenLayer chain, Arbitrum One, OP Mainnet, Polygon, Gnosis, Avalanche, Linea, Scroll, zkSync Era, Celo, Mantle, Sonic, Unichain, World Chain, Berachain, Ink and Monad, with Safe's service on each (`csign` without arguments lists their names). Any other EVM chain works by its id: `--chain <id> --rpc-url <url>`, with `--safe-service <url>` for a Safe service; the phone shows such a chain by its number.
+It covers Ethereum, Base, BNB Chain, X Layer, the GenLayer chain, Arbitrum One, OP Mainnet, Polygon, Gnosis, Avalanche, Linea, Scroll, zkSync Era, Celo, Mantle, Sonic, Unichain, World Chain, Berachain, Ink and Monad, with Safe's service on each, and two testnets, Ethereum Sepolia (`--chain sepolia`) and Base Sepolia (`--chain base-sepolia`), also with Safe's service. The phone names a testnet with "(testnet)" wherever it names the chain. `csign` without arguments lists the names, the testnets on their own line. Any other EVM chain works by its id: `--chain <id> --rpc-url <url>`, with `--safe-service <url>` for a Safe service; the phone shows such a chain by its number.
 
 It handles plain transactions, Safe owner signatures, Safe executions (an execution is a plain transaction to the Safe; the verifier unpacks the Safe transaction inside it, recovers who signed, and shows both hashes), EIP-712 typed data (the phone shows the domain and every field of the message, and the domain hash and message hash the device shows; a Safe delegate registration and ERC-2612, DAI and Permit2 permits are described in plain words), signed messages (EIP-191, shown as text or hex) and Safe messages (an owner's signature on a message in the Safe's name, posted to Safe's service). A Safe rejection is named as one.
 
@@ -62,6 +62,12 @@ csign send --chain base --from 0x… --to 0x… --path "…" --sig 'transfer(add
 csign stage tx --chain 1101 --rpc-url https://… --from 0x… --to 0x…    # a chain csign does not list, by its id; fees come from its node
 csign stage tx --chain polygon --legacy --from 0x… --to 0x…            # a legacy (type 0) transaction
 ```
+
+### Running csign from an agent or script
+
+An agent runs `csign stage …` and then `csign sign <id>`. With no terminal on screen, `csign sign` does not draw the QR in its output: it writes the same frames into one page, opens it in a window (`open`, `xdg-open` or `start`) and prints the page's path, so an agent can also show it in its own browser. The page is a single offline file in a private temporary folder; its content policy lets it load nothing, and it is deleted when signing ends, fails or is cancelled. `--qr-window` asks for the window from a terminal too; `COUNTERSIGN_OPENER=<program>` opens it with another program, and `COUNTERSIGN_OPENER=` (empty) only prints the path.
+
+The person scans the window with the phone and approves or rejects on the hardware wallet, as from a terminal: the device is what waits for them, and nothing is signed until they confirm there. A signer without a screen of its own (a keystore, a cloud key, `--interactive`) has nothing that waits for the person, so without a terminal `csign sign` refuses it and says to run the command in a terminal. `--no-show` shows no QR anywhere; it is for a person who checks the transaction another way, and with such a signer it signs without asking.
 
 The phone needs the page over HTTPS for the camera to work. Without a camera, `csign show <id> --frames` prints the frames as text for the page's paste box.
 
@@ -154,6 +160,8 @@ None of these can be driven by `cast`; each would need its own route like the Tr
 - Every listed chain's nodes and Safe service answer with the right chain id (network checks).
 
 Run by script (19 Dec 2026), throwaway keystore, nothing published: a legacy transaction and a set-code transaction staged on Base, signed through `cast`, and read back by the verifier's code with the same hash. Not yet run: a legacy transaction on a Ledger.
+
+The QR window (`npm test`, with a stand-in Trezor and a stand-in opener): written for a run without a terminal into a private folder (0700, file 0600), with a content policy that loads nothing; every frame drawn on it reads back, through the page's QR reader, to the staged bundle; it is gone after signing and after Ctrl-C or the process being stopped while the device waits; a keystore signer without a terminal is refused. Run once by hand (20 Dec 2026): the page rendered in headless Chrome with its style and script allowed by the policy, and a screenshot read back with the same QR reader. Not yet scanned from a screen by a phone, and not yet run with a real device.
 
 `COUNTERSIGN_HOME=… node test/e2e.mjs`: every staged bundle goes to QR pixels, is read back with the page's QR reader, and the verifier must reach the same hash and code as the CLI, which uses different software.
 

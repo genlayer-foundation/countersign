@@ -31,7 +31,11 @@ const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 // version is deliberately kept out of the page, so a release of the command leaves the page, its hash and its
 // IPFS address as they were.
 const version = readFileSync(join(here, 'src/VERSION'), 'utf8').trim();
-const html = readFileSync(join(here, 'src/index.html'), 'utf8').replace('__VERSION__', version).replace('/*__BUNDLE__*/', () => js);
+// The chains' nodes, which the page asks for on-chain checks, are allowed by its content policy from the same list
+// the page reads them from (core.js CHAINS), sorted, so a chain added there cannot be left out here.
+const { CHAINS } = await import('./src/core.js');
+const nodes = [...new Set(Object.values(CHAINS).flatMap((c) => c.rpc.map((u) => new URL(u).origin)))].sort().join(' ');
+const html = readFileSync(join(here, 'src/index.html'), 'utf8').replace('__VERSION__', version).replace('__NODES__', nodes).replace('/*__BUNDLE__*/', () => js);
 const hash = createHash('sha256').update(html).digest('hex');
 const dist = join(here, 'dist'), verify = join(dist, 'verify');
 rmSync(dist, { recursive: true, force: true });

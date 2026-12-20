@@ -5,7 +5,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { deflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync, mkdtempSync, rmSync, chmodSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -41,7 +41,13 @@ export const CHAINS = {
   ink: { id: 57073, rpc: ['https://rpc-gel.inkonchain.com', 'https://ink-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'ink' },
   // Monad charges for the whole gas limit, not the gas used.
   monad: { id: 143, rpc: ['https://rpc.monad.xyz', 'https://monad.drpc.org'], maxFee: '500gwei', tip: '2gwei', safe: 'monad' },
+  // Testnets, named as Foundry names them. Their coins are free from faucets but scarce, so the caps stay low: Base
+  // Sepolia's as Base's; Sepolia's base fee is near zero but has jumped to tens of gwei when the network was spammed,
+  // and above the cap staging stops and asks for --max-fee.
+  sepolia: { id: 11155111, rpc: ['https://ethereum-sepolia-rpc.publicnode.com', 'https://sepolia.gateway.tenderly.co'], maxFee: '5gwei', tip: '0.01gwei', safe: 'sep', testnet: true },
+  'base-sepolia': { id: 84532, rpc: ['https://sepolia.base.org', 'https://base-sepolia-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'basesep', testnet: true },
 };
+const chainNames = (test) => Object.keys(CHAINS).filter((k) => !CHAINS[k].testnet === !test).join(', ');
 const Z = '0x0000000000000000000000000000000000000000';
 const MSCO = ['0x9641d764fc13c8B624c04430C7356C1C7C8102e2', '0xA83c336B20401Af773B6219BA5027174338D1836'].map((a) => a.toLowerCase());
 const stop = (m) => { console.error('STOP: ' + m); process.exit(1); };
@@ -57,7 +63,7 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') { o._.push(...argv.slice(i + 1)); break; }
-    if (/^--[a-z-]+$/.test(a) && !['--publish', '--no-publish', '--no-show', '--force', '--create', '--legacy', '--via-cast', '--frames', '--once', '--ledger', '--trezor', '--aws', '--gcp', '--turnkey', '--interactive'].includes(a)) o[a.slice(2)] = argv[++i];
+    if (/^--[a-z-]+$/.test(a) && !['--publish', '--no-publish', '--no-show', '--force', '--create', '--legacy', '--via-cast', '--frames', '--once', '--qr-window', '--ledger', '--trezor', '--aws', '--gcp', '--turnkey', '--interactive'].includes(a)) o[a.slice(2)] = argv[++i];
     else if (a.startsWith('--')) o[a.slice(2)] = true; else o._.push(a);
   }
   return o;
@@ -82,12 +88,12 @@ function walletOf(o, rec) {
   if (w['mnemonic-index'] !== undefined) args.push('--mnemonic-index', String(w['mnemonic-index']));
   return { kind, args, raw: w, hardware: kind === 'ledger' || kind === 'trezor' };
 }
-function chainOf(name) { const c = CHAINS[name]; if (!c) stop(`unknown chain "${name}" (known: ${Object.keys(CHAINS).join(', ')})`); return c; }
+function chainOf(name) { const c = CHAINS[name]; if (!c) stop(`unknown chain "${name}" (known: ${chainNames(false)}; testnets: ${chainNames(true)})`); return c; }
 // A chain by name, or any EVM chain by its id with --rpc-url (no default fees, no Safe service unless --safe-service is
 // given). --rpc-url and --safe-service also replace a known chain's nodes and service. The node must be on that chain.
 function chainFrom(o, name) {
   const num = /^\d+$/.test(String(name ?? '')); const key = num ? Object.keys(CHAINS).find((k) => CHAINS[k].id === Number(name)) : name;
-  if (!key && !(num && o['rpc-url'])) stop(`unknown chain "${name}" (known: ${Object.keys(CHAINS).join(', ')}; any other EVM chain: --chain <id> --rpc-url <url>)`);
+  if (!key && !(num && o['rpc-url'])) stop(`unknown chain "${name}" (known: ${chainNames(false)}; testnets: ${chainNames(true)}; any other EVM chain: --chain <id> --rpc-url <url>)`);
   const c = key ? { ...chainOf(key), key } : { id: Number(name), key: String(name), rpc: [], maxFee: null, tip: null, safe: null };
   if (o['rpc-url']) { if (!/^https?:\/\//.test(o['rpc-url'])) stop('--rpc-url is not an http(s) address'); c.rpc = [o['rpc-url']]; }
   if (o['safe-service']) c.safeUrl = String(o['safe-service']).replace(/\/+$/, '');
@@ -394,9 +400,49 @@ function animate(rec, o, footer) {
   draw(); const timer = setInterval(draw, ms);
   return () => { clearInterval(timer); out.write('\x1b[?7h\x1b[?25h\x1b[2J\x1b[H'); };
 }
+// The same frames as one offline page, for when no terminal is on screen (csign run by an agent or a script) or
+// --qr-window is given. Each frame is an SVG code with a white quiet zone, cycled at the terminal's pace by a few
+// lines of script. The page loads nothing: its policy allows only its own script and style, by their hashes.
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const sri = (t) => `'sha256-${createHash('sha256').update(t).digest('base64')}'`;
+export function qrHtml(rec, o, footer) {
+  const { fr, version } = atChunk(rec, Number(o.chunk || 360)); const ms = Math.max(50, Number(o.ms || 220)) | 0; const Q = 4;
+  const svgs = fr.map((t, i) => {
+    const q = QRCode.create(t, { errorCorrectionLevel: 'L', version }).modules; const n = q.size; let d = '';
+    for (let y = 0; y < n; y++) for (let x = 0; x < n;) { if (!q.data[y * n + x]) { x++; continue; } let r = 1; while (x + r < n && q.data[y * n + x + r]) r++; d += `M${x + Q} ${y + Q}h${r}v1h-${r}z`; x += r; }
+    return `<svg class="${i ? 'f' : 'f on'}" viewBox="0 0 ${n + 2 * Q} ${n + 2 * Q}" shape-rendering="crispEdges" role="img" aria-label="frame ${i + 1} of ${fr.length}"><rect width="${n + 2 * Q}" height="${n + 2 * Q}" fill="#fff"/><path fill="#000" d="${d}"/></svg>`;
+  });
+  const css = 'html,body{margin:0;background:#111;color:#eee;font:16px/1.4 system-ui,sans-serif}main{display:flex;flex-direction:column;align-items:center;padding:1vh 2vw}.f{display:none;width:min(96vw,calc(100vh - 8em));height:auto}.f.on{display:block}p{margin:.4em 0;max-width:60em;text-align:center}';
+  const js = fr.length < 2 ? '' : `const f=document.querySelectorAll('.f'),c=document.getElementById('n');let i=0;setInterval(()=>{f[i].classList.remove('on');i=(i+1)%f.length;f[i].classList.add('on');c.textContent=i+1},${ms});`;
+  const csp = `default-src 'none'; style-src ${sri(css)}; script-src ${js ? sri(js) : "'none'"}; img-src 'none'; base-uri 'none'; form-action 'none'`;
+  return `<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width,initial-scale=1"><title>csign ${esc(rec.id)}</title><style>${css}</style></head>
+<body><main>${svgs.join('')}<p>${esc(rec.id)}   frame <span id="n">1</span> of ${fr.length}</p><p>${esc(footer)}</p><p>Scan it with the verifier page on the phone. This file is deleted when signing ends.</p></main>${js ? `<script>${js}</script>` : ''}</body></html>
+`;
+}
+// Writes the page to a new private folder, opens it, and returns the function that deletes it. It is deleted however
+// signing ends: done, refused, Ctrl-C, or the process being stopped. COUNTERSIGN_OPENER names the program that opens
+// it (empty: none, only the path is printed).
+function qrWindow(rec, o, footer) {
+  const dir = mkdtempSync(join(tmpdir(), 'csign-qr-')); chmodSync(dir, 0o700); const f = join(dir, `qr-${rec.id}.html`);
+  let gone = false; const sigs = { SIGINT: 2, SIGTERM: 15, SIGHUP: 1 }; const on = {};
+  const clean = () => { if (gone) return; gone = true; try { rmSync(dir, { recursive: true, force: true }); } catch { /* already gone */ } process.removeListener('exit', clean); for (const s in on) process.removeListener(s, on[s]); };
+  process.on('exit', clean);
+  // Other handlers (the signing route's own Ctrl-C) still run; with none, the process ends as it would have.
+  for (const s in sigs) { on[s] = () => { clean(); if (!process.listenerCount(s)) process.exit(128 + sigs[s]); }; process.on(s, on[s]); }
+  writeFileSync(f, qrHtml(rec, o, footer), { mode: 0o600 });
+  console.log(`   QR window: ${f}\n   (open it if no window appeared; it is deleted when signing ends)`);
+  const env = process.env.COUNTERSIGN_OPENER; const [cmd, ...args] = env !== undefined ? (env ? [env, f] : []) : process.platform === 'darwin' ? ['open', f] : process.platform === 'win32' ? ['cmd', '/c', 'start', '', f] : ['xdg-open', f];
+  if (cmd) { try { const c = spawn(cmd, args, { stdio: 'ignore', detached: true }); c.on('error', () => console.log(`   (${cmd} could not open it: open the file yourself)`)); c.unref(); } catch { console.log(`   (${cmd} could not open it: open the file yourself)`); } }
+  return clean;
+}
+// Where the QR goes while signing: the terminal when one is on screen; otherwise, or with --qr-window, a page in a
+// window; nowhere with --no-show.
+const onTerminal = () => !!(process.stdout.isTTY && process.stdin.isTTY);
+const qrMode = (o) => (o['no-show'] ? 'none' : o['qr-window'] || !onTerminal() ? 'window' : 'terminal');
+const showQr = (rec, o, footer) => { const m = qrMode(o); return m === 'terminal' ? animate(rec, o, footer) : m === 'window' ? qrWindow(rec, o, footer) : () => {}; };
 function showLoop(rec, o, footer = 'any key to stop') {
   return new Promise((res) => {
-    const stopAnim = animate(rec, o, footer);
+    const stopAnim = o['qr-window'] ? qrWindow(rec, o, footer) : animate(rec, o, footer);
     const end = (d) => { stopAnim(); process.removeListener('SIGINT', end); if (process.stdin.isTTY) process.stdin.setRawMode(false); process.stdin.pause(); res(!!d && (d[0] === 13 || d[0] === 10)); };
     process.on('SIGINT', end);
     if (process.stdin.isTTY) { process.stdin.setRawMode(true); process.stdin.resume(); process.stdin.once('data', end); }
@@ -404,16 +450,17 @@ function showLoop(rec, o, footer = 'any key to stop') {
 }
 // Runs the signing command while the QR stays on screen. Ctrl-C cancels both.
 async function runWithQr(rec, o, args, w) {
-  const tty = !o['no-show'] && process.stdout.isTTY && process.stdin.isTTY;
   if (!w.hardware) {
     // No device screen to gate the signature, and cast may need the keyboard for a password: QR first, Enter, then sign.
-    if (tty && !(await showLoop(rec, o, 'No device screen for this signer. Read it on the phone. Enter signs, any other key cancels.'))) stop('cancelled; nothing was signed');
+    // Without a terminal there is no one to press Enter (cmdSign stops before this unless --no-show).
+    if (!o['no-show'] && onTerminal() && !(await showLoop(rec, o, 'No device screen for this signer. Read it on the phone. Enter signs, any other key cancels.'))) stop('cancelled; nothing was signed');
     const r = spawnSync('cast', args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe'] });
     return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
   }
   const name = w.kind === 'trezor' ? 'Trezor' : 'Ledger';
+  const footer = `On the ${name} now. Compare with the phone. Ctrl-C cancels.`; if (qrMode(o) !== 'terminal') console.log('   ' + footer);
   return new Promise((res) => {
-    const stopAnim = tty ? animate(rec, o, `On the ${name} now. Compare with the phone. Ctrl-C cancels.`) : () => {};
+    const stopAnim = showQr(rec, o, footer);
     const child = spawn('cast', args, { stdio: ['ignore', 'pipe', 'pipe'] }); let stdout = '', stderr = '';
     child.stdout.on('data', (d) => (stdout += d)); child.stderr.on('data', (d) => (stderr += d));
     const onInt = () => child.kill('SIGINT'); process.on('SIGINT', onInt);
@@ -446,9 +493,8 @@ async function signOnLedger(rec, o, w) {
       else note = `No Ledger description for this token (${t.state === 'not-listed' ? "not on Ledger's list" : t.state === 'no-list' ? 'Ledger has no list for this chain' : "Ledger's list could not be fetched"}): the Ledger shows less.` + (older(cfg.version, '1.24.0') ? ` App ${cfg.version} does not show the hash for token calls; 1.24.0 does.` : ' Match the hash.');
     } else note = b.data === '0x' ? `On the Ledger (app ${cfg.version}): it shows the recipient and amount.` : `On the Ledger (app ${cfg.version}): a contract call, so match the hash.`;
     if (b.data !== '0x' && !desc && !cfg.blindSigning) note += ' Blind signing is off on the device: it may refuse this call.';
-    const tty = !o['no-show'] && process.stdout.isTTY && process.stdin.isTTY;
-    if (!tty) console.log('   ' + note);
-    const stopAnim = tty ? animate(rec, o, note + ' Compare with the phone. Ctrl-C cancels.') : () => {};
+    if (qrMode(o) !== 'terminal') console.log('   ' + note);
+    const stopAnim = showQr(rec, o, note + ' Compare with the phone. Ctrl-C cancels.');
     const onInt = () => { stopAnim(); d.close().finally(() => stop('cancelled here; if the Ledger still shows the transaction, reject it there')); }; process.on('SIGINT', onInt);
     try { const r = await L.signTransaction(d, path, raw, desc); stopAnim(); if (desc && !r.described) console.log('   note: the device did not accept the token description'); return r.signed; }
     catch (e) { stopAnim(); stop('not signed: ' + e.message); }
@@ -461,9 +507,8 @@ async function signOnLedger(rec, o, w) {
 async function signOnTrezor(rec, o, w, who, note, sign) {
   if (!TZ.version()) { console.log('   ' + TZ.MISSING); return null; }
   let ctx; try { ctx = await TZ.prepare(who, TZ.defaultPath(w.raw)); } catch (e) { stop(e.message); }
-  const text = note(ctx.model); const tty = !o['no-show'] && process.stdout.isTTY && process.stdin.isTTY;
-  if (!tty) console.log('   ' + text);
-  ctx.start = () => (tty ? animate(rec, o, text + ' Ctrl-C cancels.') : () => {});
+  const text = note(ctx.model); if (qrMode(o) !== 'terminal') console.log('   ' + text);
+  ctx.start = () => showQr(rec, o, text + ' Ctrl-C cancels.');
   try { return await sign(ctx); } catch (e) { stop('not signed: ' + e.message); }
 }
 // The two halves of a Safe transaction hash. A Trezor Model One signs by them and shows both; newer models are given
@@ -567,6 +612,10 @@ export function sameAsStaged(signed, b) {
 async function cmdSign(o) {
   const rec = load(o._[0]); const b = rec.bundle;
   const w = walletOf(o, rec);
+  // A hardware wallet is the gate: it waits for the person on its own screen, so an agent may run this and the QR goes
+  // to a window. Any other signer is gated by Enter in a terminal; with neither, nothing would stand between the
+  // computer and the signature.
+  if (!w.hardware && !onTerminal() && !o['no-show']) stop(`this signer (${w.kind}) has no device screen to confirm on, and there is no terminal here to confirm in. Run \`csign sign ${rec.id}\` yourself in a terminal.`);
   if (['typed-data', 'message', 'safe-message'].includes(b.kind)) return signTyped(rec, o, w);
   const c = chainOfRec(rec); const rpc = c.rpc[0];
   if (rec.signed && !o.force) stop(rec.published ? 'already signed and published' : 'already signed; use `csign publish`');
@@ -679,13 +728,18 @@ csign stage safe-message --chain <c> --safe <addr> --signer <owner> [--path ..] 
 csign send --chain <c> --from <addr> --to <addr> [..as stage tx..]            stage and sign in one command, for a person at a terminal (not for agents)
 csign show <id> [--frames] [--chunk n] [--ms 220]                            only the QR (or the frames as text), nothing signed;
                                                                             the code is sized to fit the window unless --chunk is given
-csign sign <id> [--no-publish] [--no-show]                                   one flow: QR on screen while the device waits; signs, checks the result, publishes
+csign sign <id> [--no-publish] [--no-show] [--qr-window]                     one flow: QR on screen while the device waits; signs, checks the result, publishes
+                                                                            without a terminal on screen (run by an agent or a script), or with --qr-window,
+                                                                            the QR opens as a page in a window (deleted afterwards); a signer without a device
+                                                                            screen then refuses: run it yourself in a terminal. --no-show: no QR at all, for
+                                                                            a person who checks another way. COUNTERSIGN_OPENER=<program> opens the page (empty: none)
 csign sign <id> [--out <file>]                                               for typed data and messages: signs, checks, writes the signature (default next to the record)
 csign publish <id>
 csign list
 csign ledger [--path "m/44'/60'/1'/0/0"]   connected Ledgers: app version, blind signing, address at the path (reads only)
 
-chains: ${Object.keys(CHAINS).join(', ')}
+chains: ${chainNames(false)}
+testnets: ${chainNames(true)}
    any other EVM chain: --chain <id> --rpc-url <url> [--safe-service <url>]
    (--rpc-url and --safe-service also replace a known chain's nodes and Safe service; each is checked to be on the chain)
 fees, at stage: --max-fee 2gwei --tip 0.1gwei (defaults per chain; from the node for a chain given by id). --gas-limit n
