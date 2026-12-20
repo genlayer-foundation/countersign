@@ -398,6 +398,9 @@ export const CHAINS = {
   80094: { name: 'Berachain', coin: 'BERA', rpc: ['https://rpc.berachain.com', 'https://berachain-rpc.publicnode.com'] },
   57073: { name: 'Ink', coin: 'ETH', rpc: ['https://rpc-gel.inkonchain.com', 'https://ink-rpc.publicnode.com'] },
   143: { name: 'Monad', coin: 'MON', rpc: ['https://rpc.monad.xyz', 'https://monad.drpc.org'] },
+  // Testnets carry the word in their name, so every heading and line that names the chain says it.
+  11155111: { name: 'Ethereum Sepolia (testnet)', coin: 'Sepolia ETH', rpc: ['https://ethereum-sepolia-rpc.publicnode.com', 'https://sepolia.gateway.tenderly.co'] },
+  84532: { name: 'Base Sepolia (testnet)', coin: 'Sepolia ETH', rpc: ['https://sepolia.base.org', 'https://base-sepolia-rpc.publicnode.com'] },
 };
 // Signatures this page knows without asking anyone. Selector collisions are possible in principle, so the
 // source of every decode is shown next to it.

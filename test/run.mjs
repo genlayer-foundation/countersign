@@ -697,7 +697,8 @@ if (dir) {
   console.log('\nchains');
   const { CHAINS: CLI } = await import('../cli/csign.mjs');
   const SAFE = { 1: 'eth', 8453: 'base', 56: 'bnb', 196: 'okb', 42424242: 'genlayer', 42161: 'arb1', 10: 'oeth', 137: 'pol', 100: 'gno', 43114: 'avax', 59144: 'linea', 534352: 'scr', 324: 'zksync',
-    42220: 'celo', 5000: 'mantle', 146: 'sonic', 130: 'unichain', 480: 'wc', 80094: 'berachain', 57073: 'ink', 143: 'monad' }; // checked 19 Dec 2026
+    42220: 'celo', 5000: 'mantle', 146: 'sonic', 130: 'unichain', 480: 'wc', 80094: 'berachain', 57073: 'ink', 143: 'monad',
+    11155111: 'sep', 84532: 'basesep' }; // checked 19 Dec 2026; the testnets 20 Dec 2026
   const ids = Object.values(CLI).map((c) => c.id);
   ok(new Set(ids).size === ids.length, `${ids.length} chains, no id twice`);
   ok(Object.entries(CLI).every(([k, c]) => C.CHAINS[c.id]?.name && C.CHAINS[c.id].rpc.length), 'the phone knows every chain by name, with nodes to read from');
@@ -721,6 +722,23 @@ if (dir) {
   ok(r2.status === 1 && /not on chain 5/.test(r2.stderr), 'a node on another chain than the one named is refused');
   const r3 = run('--chain', 'zksync', '--create', '--data', '0x6080');
   ok(r3.status === 1 && /--create is not handled on zksync/.test(r3.stderr), '--create is refused on zkSync Era');
+  // Testnets: named on the phone as testnets everywhere the chain is named, listed apart by the command, found by name and by id.
+  const tests = Object.entries(CLI).filter(([, c]) => c.testnet);
+  ok(JSON.stringify(tests.map(([k, c]) => [k, c.id])) === JSON.stringify([['sepolia', 11155111], ['base-sepolia', 84532]]), 'the testnets are sepolia (11155111) and base-sepolia (84532)');
+  ok(Object.values(CLI).every((c) => /\(testnet\)$/.test(C.CHAINS[c.id].name) === !!c.testnet), 'the phone names a chain "(testnet)" exactly when it is a testnet');
+  ok(C.CHAINS[84532].name === 'Base Sepolia (testnet)' && C.CHAINS[11155111].name === 'Ethereum Sepolia (testnet)' && C.CHAINS[84532].coin === 'Sepolia ETH', 'Base Sepolia and Ethereum Sepolia are named so on the phone, with Sepolia ETH as their coin');
+  { const src = readFileSync(fileURLToPath(new URL('../web/src/main.js', import.meta.url)), 'utf8'); // the page names a chain only through CHAINS[..].name
+    const names = src.match(/CHAINS\[[^\]]+\]\??\.[a-z]+/g) || [];
+    ok(names.length >= 3 && /const chain = C\.CHAINS\[b\.chainId\]; const chainName = chain \? chain\.name/.test(src) && names.every((x) => /\.(name|coin|rpc)$/.test(x)) && !/'(Base|Ethereum|Sepolia)\b/.test(src), `the page names a chain only by its name in the list (${names.filter((x) => x.endsWith('.name')).length} places), never by a name of its own`); }
+  const help = spawnSync(process.execPath, [cli], { encoding: 'utf8' }).stdout;
+  ok(/^chains: eth, base,/m.test(help) && /^testnets: sepolia, base-sepolia$/m.test(help) && !/^chains: .*sepolia/m.test(help), '`csign` without arguments lists the testnets on their own line');
+  const r4 = run('--chain', 'goerli');
+  ok(r4.status === 1 && /testnets: sepolia, base-sepolia/.test(r4.stderr), 'an unknown name is refused with the testnets listed apart');
+  const { mkdtempSync: tmpHome } = await import('node:fs'); const { tmpdir: tmpRoot } = await import('node:os'); const home = tmpHome(join(tmpRoot(), 'cs-home-'));
+  for (const [name, id] of [['base-sepolia', 84532], ['84532', 84532], ['sepolia', 11155111], ['11155111', 11155111]]) {
+    const r = spawnSync(process.execPath, [cli, 'stage', 'tx', '--from', '0x0000000000000000000000000000000000000001', '--to', '0x0000000000000000000000000000000000000002', '--chain', name], { encoding: 'utf8', env: { ...process.env, COUNTERSIGN_HOME: home } }); // nothing is signed
+    ok(r.status === 0 && new RegExp(`tx on ${id === 84532 ? 'base-sepolia' : 'sepolia'},`).test(r.stdout), `--chain ${name} stages on ${id === 84532 ? 'base-sepolia' : 'sepolia'}` + (r.status ? ': ' + r.stderr.trim().split('\n').pop() : ''));
+  }
 }
 // Trezor route (cli/trezor.mjs). Nothing here reaches a device: a stand-in trezorctl on the PATH answers in the
 // formats trezorctl prints (python/src/trezorlib/cli/ethereum.py: sign-tx returns "Signed raw transaction:\n0x…",

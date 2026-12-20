@@ -41,7 +41,13 @@ export const CHAINS = {
   ink: { id: 57073, rpc: ['https://rpc-gel.inkonchain.com', 'https://ink-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'ink' },
   // Monad charges for the whole gas limit, not the gas used.
   monad: { id: 143, rpc: ['https://rpc.monad.xyz', 'https://monad.drpc.org'], maxFee: '500gwei', tip: '2gwei', safe: 'monad' },
+  // Testnets, named as Foundry names them. Their coins are free from faucets but scarce, so the caps stay low: Base
+  // Sepolia's as Base's; Sepolia's base fee is near zero but has jumped to tens of gwei when the network was spammed,
+  // and above the cap staging stops and asks for --max-fee.
+  sepolia: { id: 11155111, rpc: ['https://ethereum-sepolia-rpc.publicnode.com', 'https://sepolia.gateway.tenderly.co'], maxFee: '5gwei', tip: '0.01gwei', safe: 'sep', testnet: true },
+  'base-sepolia': { id: 84532, rpc: ['https://sepolia.base.org', 'https://base-sepolia-rpc.publicnode.com'], maxFee: '0.1gwei', tip: '0.001gwei', safe: 'basesep', testnet: true },
 };
+const chainNames = (test) => Object.keys(CHAINS).filter((k) => !CHAINS[k].testnet === !test).join(', ');
 const Z = '0x0000000000000000000000000000000000000000';
 const MSCO = ['0x9641d764fc13c8B624c04430C7356C1C7C8102e2', '0xA83c336B20401Af773B6219BA5027174338D1836'].map((a) => a.toLowerCase());
 const stop = (m) => { console.error('STOP: ' + m); process.exit(1); };
@@ -82,12 +88,12 @@ function walletOf(o, rec) {
   if (w['mnemonic-index'] !== undefined) args.push('--mnemonic-index', String(w['mnemonic-index']));
   return { kind, args, raw: w, hardware: kind === 'ledger' || kind === 'trezor' };
 }
-function chainOf(name) { const c = CHAINS[name]; if (!c) stop(`unknown chain "${name}" (known: ${Object.keys(CHAINS).join(', ')})`); return c; }
+function chainOf(name) { const c = CHAINS[name]; if (!c) stop(`unknown chain "${name}" (known: ${chainNames(false)}; testnets: ${chainNames(true)})`); return c; }
 // A chain by name, or any EVM chain by its id with --rpc-url (no default fees, no Safe service unless --safe-service is
 // given). --rpc-url and --safe-service also replace a known chain's nodes and service. The node must be on that chain.
 function chainFrom(o, name) {
   const num = /^\d+$/.test(String(name ?? '')); const key = num ? Object.keys(CHAINS).find((k) => CHAINS[k].id === Number(name)) : name;
-  if (!key && !(num && o['rpc-url'])) stop(`unknown chain "${name}" (known: ${Object.keys(CHAINS).join(', ')}; any other EVM chain: --chain <id> --rpc-url <url>)`);
+  if (!key && !(num && o['rpc-url'])) stop(`unknown chain "${name}" (known: ${chainNames(false)}; testnets: ${chainNames(true)}; any other EVM chain: --chain <id> --rpc-url <url>)`);
   const c = key ? { ...chainOf(key), key } : { id: Number(name), key: String(name), rpc: [], maxFee: null, tip: null, safe: null };
   if (o['rpc-url']) { if (!/^https?:\/\//.test(o['rpc-url'])) stop('--rpc-url is not an http(s) address'); c.rpc = [o['rpc-url']]; }
   if (o['safe-service']) c.safeUrl = String(o['safe-service']).replace(/\/+$/, '');
@@ -685,7 +691,8 @@ csign publish <id>
 csign list
 csign ledger [--path "m/44'/60'/1'/0/0"]   connected Ledgers: app version, blind signing, address at the path (reads only)
 
-chains: ${Object.keys(CHAINS).join(', ')}
+chains: ${chainNames(false)}
+testnets: ${chainNames(true)}
    any other EVM chain: --chain <id> --rpc-url <url> [--safe-service <url>]
    (--rpc-url and --safe-service also replace a known chain's nodes and Safe service; each is checked to be on the chain)
 fees, at stage: --max-fee 2gwei --tip 0.1gwei (defaults per chain; from the node for a chain given by id). --gas-limit n
