@@ -31,6 +31,8 @@ They run this themselves, in their own terminal:
 csign sign <id>
 ```
 
+Or, with a hardware wallet and when the person asks you to, you run it for them while they watch: without a terminal on screen `csign sign` opens the QR as a page in a window and prints its path (show that page in your own browser too if you have one). Tell them to scan it and to confirm or reject on the device; you never touch the device, and you never add `--no-show`, which takes the QR away. A signer without a device screen (keystore, cloud key, `--interactive`) is refused this way: the person runs `csign sign <id>` in their own terminal.
+
 It shows the animated QR and sends the transaction to the hardware wallet at the same moment. They scan the QR with the verifier page, read the transaction there, compare the device screen with the phone, and approve or reject on the device. The tool then checks the signed result against the staged transaction and publishes it. `--no-publish` stops after signing; `csign show <id>` shows only the QR.
 
 Messages: `--text` signs the text's UTF-8 bytes exactly, even if it starts with `0x`; `--hex` signs the bytes the hex stands for. A Safe message is checked against the Safe's own `getMessageHash` at staging, and `csign sign` posts the owner's signature to Safe's service in the same flow (`--no-publish` holds it; `csign publish <id>` retries). Safe's service takes only text or typed data, so a Safe message of bytes that are not UTF-8 is refused.
@@ -39,7 +41,7 @@ Typed data and messages: `csign sign` writes the signature to `~/.countersign/bu
 
 Verifier page: the address in the README's Setup section. The person opens it on their phone; you never open it for them.
 
-Never run `csign sign`, `csign send` or `csign publish` yourself, and never unlock or act on the device.
+Never run `csign send` or `csign publish` yourself, and run `csign sign` only as above: with a hardware wallet, the person present and asking. Never unlock or act on the device.
 
 ## Signers
 

@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
 import { recoverAddress, getAddress } from 'viem';
 import * as C from '../web/src/core.js';
 
+// csign sign without a terminal opens its QR in a window; in the tests nothing is opened unless a test says so.
+process.env.COUNTERSIGN_OPENER ??= '';
 let pass = 0, fail = 0;
 const ok = (cond, msg) => { if (cond) { pass++; console.log('  ok   ' + msg); } else { fail++; console.log('  FAIL ' + msg); } };
 const cast = (...a) => execFileSync('cast', a, { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -803,6 +805,8 @@ if (dir) {
 const fs = require('fs'); const a = process.argv.slice(2), e = process.env;
 fs.appendFileSync(e.FAKE_LOG, JSON.stringify({ a, sid: e.TREZOR_SESSION_ID || null }) + '\\n');
 if (a[0] === '--version') { console.log('trezorctl, version 0.20.2'); process.exit(0); }
+if (e.FAKE_DELAY && a.some((x) => x.startsWith('sign'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(e.FAKE_DELAY)); // the person reading
+if (e.FAKE_MODE === 'hang' && a.some((x) => x.startsWith('sign'))) { setTimeout(() => process.exit(1), 20000); return; } // a device waiting for the person
 if (e.FAKE_MODE === 'busy') { console.log('Failed to connect: DeviceIsBusy (<usb1.USBDevice>)'); process.exit(1); }
 const out = (v) => console.log(JSON.stringify(v, null, 4));
 if (a.includes('get-session')) out('c2Vzc2lvbg==');
@@ -940,6 +944,54 @@ else process.exit(2);
       r = run(lrec(), { FAKE_ADDRESS: acct.address, FAKE_SIGNED: await acct.signTransaction({ type: 'legacy', nonce: 0, to, value: 1n, gas: 21000n, gasPrice: 100000000n }) });
       ok(r.status === 1 && !r.kept && /differs from the staged one/.test(r.stderr), 'a legacy transaction signed without the chain id is refused and not kept');
     }
+  }
+  // Without a terminal (as here: run by a program) the QR goes to a page in a window. The stand-in opener keeps a
+  // copy of the page and records the folder's and the file's permissions; the page must give back the staged bundle.
+  {
+    console.log('\nQR window');
+    const { statSync: st2, copyFileSync, existsSync: there } = await import('node:fs'); const jsQR = (await import('jsqr')).default; const { frames } = await import('../cli/csign.mjs');
+    const opened = join(work, 'opened'); const opener = join(work, 'opener');
+    put(opener, `#!${process.execPath}\nconst fs = require('fs'), p = require('path'); const f = process.argv[2];\nfs.copyFileSync(f, process.env.OPENED + '.html'); fs.writeFileSync(process.env.OPENED + '.json', JSON.stringify({ f, dir: fs.statSync(p.dirname(f)).mode & 0o777, file: fs.statSync(f).mode & 0o777 }));\n`);
+    const shown = () => { try { return { html: readFileSync(opened + '.html', 'utf8'), ...JSON.parse(readFileSync(opened + '.json', 'utf8')) }; } catch { return null; } };
+    const reset = () => { for (const x of ['.html', '.json']) try { writeFileSync(opened + x, ''); } catch {} };
+    const rec = recA(); reset();
+    const r = run(rec, { FAKE_ADDRESS: A.address, FAKE_SIG: sA, FAKE_DELAY: '2000', COUNTERSIGN_OPENER: opener, OPENED: opened }, ['--chunk', '60']);
+    const pg = shown(); const path = /QR window: (\S+)/.exec(r.stdout)?.[1];
+    ok(r.status === 0 && r.kept && pg && path === pg.f, 'no terminal, Trezor: the QR page is written, its path printed and handed to the opener; the signature is kept');
+    ok(pg && pg.dir === 0o700 && pg.file === 0o600, `the page sits in a private folder (${pg?.dir.toString(8)}) as a private file (${pg?.file.toString(8)})`);
+    ok(path && !there(path) && !there(join(path, '..')), 'the page and its folder are gone after signing');
+    const html = pg?.html || ''; const csp = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1] || '';
+    ok(/^default-src 'none'; style-src 'sha256-[^']+'; script-src 'sha256-[^']+'; img-src 'none'; base-uri 'none'; form-action 'none'$/.test(csp) && !/https?:|\/\/|src=|href=|url\(|@import/i.test(html.replace(/<meta http-equiv[^>]+>/, '')), 'the page loads nothing: default-src none, its own script and style by hash, no address in it');
+    const ss = (tag) => [...html.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`);
+    ok(ss('style').length === 1 && csp.includes(ss('style')[0]) && ss('script').length === 1 && csp.includes(ss('script')[0]), 'the hashes in the policy are those of its one style and one script');
+    // Read each drawn frame back from its modules, as a camera would: pixels, the page's QR reader, the frame check.
+    const fr = frames(rec, 60); const svgs = [...html.matchAll(/<svg [^>]*viewBox="0 0 (\d+) \1"[^>]*>.*?<path fill="#000" d="([^"]*)"/g)];
+    const col = new C.Collector(); let readable = svgs.length === fr.length && fr.length > 1;
+    for (const [, side, d] of svgs) {
+      const n = Number(side), sc = 4, w = n * sc, px = new Uint8ClampedArray(w * w * 4).fill(255);
+      for (const [, x, y, len] of d.matchAll(/M(\d+) (\d+)h(\d+)v1h-\3z/g)) for (let k = 0; k < Number(len); k++) for (let dy = 0; dy < sc; dy++) for (let dx = 0; dx < sc; dx++) { const o2 = (((Number(y)) * sc + dy) * w + (Number(x) + k) * sc + dx) * 4; px[o2] = px[o2 + 1] = px[o2 + 2] = 0; }
+      const hit = jsQR(px, w, w); if (!hit) { readable = false; break; } col.add(hit.data);
+    }
+    let back = null; try { back = await C.inflatePayload(col.payload(), async (x) => new Uint8Array(inflateRawSync(x))); } catch {}
+    ok(readable && back && C.safeHashes(back.chainId, back.safe, back.safeTx).safeTxHash === rec.hash, `all ${fr.length} frames on the page read back to the staged Safe transaction (hash ${rec.hash.slice(0, 10)}…)`);
+    ok(/frame <span id="n">1<\/span> of \d+/.test(html) && /domain fields/.test(html) && /setInterval\(.*,220\);/.test(html), 'the page carries the note on what the device shows, a frame counter, and the terminal\'s pace');
+    // Cancelled while the device waits: Ctrl-C, or the process being stopped. The page goes either way.
+    const { spawn: spawnA } = await import('node:child_process');
+    for (const sig of ['SIGINT', 'SIGTERM']) {
+      reset(); writeFileSync(join(home, 'bundles', rec.id + '.json'), JSON.stringify(recA()));
+      const ch = spawnA(process.execPath, [csign, 'sign', rec.id, '--trezor', '--no-publish'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COUNTERSIGN_HOME: home, FAKE_LOG: log, FAKE_SUITE: '', FAKE_MODE: 'hang', FAKE_ADDRESS: A.address, COUNTERSIGN_OPENER: opener, OPENED: opened } });
+      let outp = ''; ch.stdout.on('data', (d) => (outp += d)); const ended = new Promise((res) => ch.on('exit', (code, s) => res(code ?? s)));
+      let p2 = null; for (let i = 0; i < 100 && !p2; i++) { await new Promise((res) => setTimeout(res, 100)); p2 = shown()?.f || null; }
+      const was = p2 && there(p2); await new Promise((res) => setTimeout(res, 300)); ch.kill(sig); const code = await ended;
+      ok(was && !there(p2) && !there(join(p2, '..')) && code !== 0, `cancelled with ${sig} while the device waits: the page was there, and is gone (exit ${code})`);
+    }
+    // --no-show: no QR anywhere, as before.
+    reset(); const ns = run(recA(), { FAKE_ADDRESS: A.address, FAKE_SIG: sA, COUNTERSIGN_OPENER: opener, OPENED: opened }, ['--no-show']);
+    ok(ns.status === 0 && ns.kept && !/QR window/.test(ns.stdout) && !shown(), '--no-show: no window, nothing opened');
+    // A signer with no screen of its own, and no terminal: refused before anything is signed.
+    reset(); writeFileSync(join(home, 'bundles', rec.id + '.json'), JSON.stringify(recA()));
+    const ks = spawnSync(process.execPath, [csign, 'sign', rec.id, '--keystore', join(work, 'no-such-keystore'), '--no-publish'], { encoding: 'utf8', env: { ...process.env, COUNTERSIGN_HOME: home } });
+    ok(ks.status === 1 && /no device screen to confirm on, and there is no terminal here/.test(ks.stderr) && new RegExp(`csign sign ${rec.id}\` yourself in a terminal`).test(ks.stderr) && !/QR window/.test(ks.stdout) && !JSON.parse(readFileSync(join(home, 'bundles', rec.id + '.json'), 'utf8')).signed, 'a keystore signer without a terminal is refused before signing, told to run csign sign in a terminal');
   }
 }
 if (unread) console.log(`\n${unread} read${unread === 1 ? '' : 's'} got no answer from any public node. Those failures come from the network: run the tests again.`);
