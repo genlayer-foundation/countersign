@@ -254,6 +254,23 @@ if (dir) {
   const dist = new URL('../web/dist/verify/index.html', import.meta.url), pub = new URL('../web/page-hash.txt', import.meta.url);
   if (existsSync(dist)) ok(createHash('sha256').update(readFileSync(dist)).digest('hex') === readFileSync(pub, 'utf8').trim(), 'web/page-hash.txt equals the hash of the built page');
 }
+// Every place the page fetches from must be allowed by its content policy, or the browser blocks the request and the
+// check it serves cannot be made. Node does not enforce the policy, so it is read from the built page: the chains'
+// nodes, the Blockscout hosts, and every other https address in the page's source except the ones it only links to.
+function unreachable(html, src) {
+  const policy = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)?.[1] || '';
+  const allowed = new Set((/connect-src ([^;]+)/.exec(policy)?.[1] || '').trim().split(/\s+/));
+  const links = new Set(['https://github.com', 'https://countersign.genlayer.foundation']);
+  const wanted = new Set([...Object.values(C.CHAINS).flatMap((c) => c.rpc.map((u) => new URL(u).origin)), ...Object.values(C.BLOCKSCOUT).map((h) => 'https://' + h),
+    ...[...src.matchAll(/https:\/\/[a-z0-9.-]+\.[a-z]+/g)].map((m) => m[0]).filter((o) => !links.has(o))]);
+  return [...wanted].filter((o) => !allowed.has(o)).sort();
+}
+{
+  const { existsSync } = await import('node:fs'); const dist = new URL('../web/dist/verify/index.html', import.meta.url);
+  const src = ['main.js', 'core.js'].map((f) => readFileSync(new URL('../web/src/' + f, import.meta.url), 'utf8')).join('\n');
+  if (existsSync(dist)) { const miss = unreachable(readFileSync(dist, 'utf8'), src); ok(!miss.length, `the built page's content policy allows every address it fetches from${miss.length ? ': NOT ' + miss.join(' ') : ''}`); }
+  else console.log('  (skipped: no built page; npm run build first)');
+}
 // Lookups from the phone. A batch names many contracts; a source that does not cover the chain, refuses, or
 // never answers must be asked once for the whole transaction, not once per contract.
 {
