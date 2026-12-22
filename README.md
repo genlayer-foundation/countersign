@@ -63,6 +63,10 @@ csign stage tx --chain 1101 --rpc-url https://… --from 0x… --to 0x…    # a
 csign stage tx --chain polygon --legacy --from 0x… --to 0x…            # a legacy (type 0) transaction
 ```
 
+### The QR in a terminal
+
+The terminal QR draws two rows of the code in each line of text. If the terminal's line spacing is above 1.0, or its font draws block characters shorter than the line, white gaps appear between the lines and the phone cannot read the code (or reads only some frames). Set the line spacing to 1.0, or use `--qr-window`, which shows the same frames as a page in a window. The footer under the code says this too.
+
 ### Running csign from an agent or script
 
 An agent runs `csign stage …` and then `csign sign <id>`. With no terminal on screen, `csign sign` does not draw the QR in its output: it writes the same frames into one page, opens it in a window (`open`, `xdg-open` or `start`) and prints the page's path, so an agent can also show it in its own browser. The page is a single offline file in a private temporary folder; its content policy lets it load nothing, and it is deleted when signing ends, fails or is cancelled. `--qr-window` asks for the window from a terminal too; `COUNTERSIGN_OPENER=<program>` opens it with another program, and `COUNTERSIGN_OPENER=` (empty) only prints the path.

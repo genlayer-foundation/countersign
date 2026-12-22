@@ -371,8 +371,9 @@ function unreachable(html, src) {
     ok(sizes.size === 1 && whole && Math.max(...lens) - Math.min(...lens) <= 1 && Math.max(...lens) <= 360, `${fr.length} frame(s): one size (QR version ${v}), parts of ${Math.min(...lens)}-${Math.max(...lens)} characters, all read back`);
   }
 }
-// Without --chunk the code is sized to the window: on a 24-line, 80-column terminal it fits with the two footer
-// lines, a large window keeps the largest frames, and every frame is drawn in exact white and black.
+// Without --chunk the code is sized to the window: on a 24-line, 80-column terminal it fits with the three footer
+// lines, a large window keeps the largest frames, and every frame is drawn in exact white and black. The terminal's
+// footer carries the hint for seams between rows; the window page, drawn as SVG, has no seams and no hint.
 {
   console.log('\nQR fits the window');
   const { fitFrames, frames, qrText } = await import('../cli/csign.mjs');
@@ -380,10 +381,19 @@ function unreachable(html, src) {
     const rec = { bundle: { kind: 'tx', data: '0x' + Array.from({ length: Math.ceil(bytes / 64) }, (_, k) => createHash('sha512').update(`fit:${bytes}:${k}`).digest('hex')).join('').slice(0, bytes * 2) } };
     const small = fitFrames(rec, 80, 24); const pic = qrText(small.fr[0], 3, small.version).split('\n');
     const big = fitFrames(rec, 200, 80);
-    ok(pic.length + 2 <= 24 && pic.every((l) => l.replace(/\x1b\[[0-9;]*m/g, '').length <= 80) && big.fr.length === frames(rec, 360).length,
+    ok(pic.length + 3 <= 24 && pic.every((l) => l.replace(/\x1b\[[0-9;]*m/g, '').length <= 80) && big.fr.length === frames(rec, 360).length,
       `${bytes} bytes: ${small.fr.length} frame(s) of ${pic.length} lines in a 24-line window, ${big.fr.length} in a large one`);
     ok(pic.every((l) => l.startsWith('\x1b[48;5;231m\x1b[38;5;16m')), `${bytes} bytes: drawn in exact white and black, not theme colours`);
   }
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { spawn } = await import('node:child_process'); const { qrHtml } = await import('../cli/csign.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'cs-home-')); mkdirSync(join(home, 'bundles')); const rec = { id: 'abcdef012345', bundle: { v: 1, kind: 'tx', data: '0x00' } };
+  writeFileSync(join(home, 'bundles', rec.id + '.json'), JSON.stringify(rec));
+  const ch = spawn(process.execPath, [fileURLToPath(new URL('../cli/csign.mjs', import.meta.url)), 'show', rec.id], { env: { ...process.env, COUNTERSIGN_HOME: home } });
+  let shown = ''; ch.stdout.on('data', (d) => (shown += d)); const ended = new Promise((res) => ch.on('exit', res));
+  for (let i = 0; i < 50 && !/frame 1 of/.test(shown); i++) await new Promise((res) => setTimeout(res, 100));
+  ch.kill('SIGINT'); await ended;
+  ok(/frame 1 of 1[^\n]*\n[^\n]*any key to stop[^\n]*\n Gaps between rows\? Use --qr-window, or set line spacing to 1\.0\./.test(shown.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')), 'the terminal QR footer says what to do about gaps between rows');
+  ok(!/Gaps between rows/.test(qrHtml(rec, {}, 'footer')), 'the window page does not carry that hint');
 }
 // EIP-712 typed data. Three implementations must agree: the CLI's (cli/typed.mjs, keccak from cast), the verifier's
 // (core.js) and cast's own, which is reached by signing with a throwaway key made here and checking the signature

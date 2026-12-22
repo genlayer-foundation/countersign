@@ -373,13 +373,18 @@ export function qrText(text, quiet = 3, version) {
   }
   return lines.join('\n');
 }
-// Without --chunk, the largest frame whose code fits the window as it is at the start (two lines stay for the
-// footer). The frames are fixed from then on: changing their count mid-scan would confuse the phone.
-const CHUNKS = [360, 300, 240, 200, 160, 130, 100, 80];
+// Without --chunk, the largest frame whose code fits the window as it is at the start (three lines stay for the
+// footer). The frames are fixed from then on: changing their count mid-scan would confuse the phone. The smallest,
+// 56, still fits a 24-line window with the footer (QR version 4, 20 lines, for up to 999 frames).
+const CHUNKS = [360, 300, 240, 200, 160, 130, 100, 80, 56];
+const FOOT = 3;
+// Half blocks draw two rows of the code per line of text. Line spacing above 1.0, or a font whose blocks do not
+// fill the line, leaves white seams between those lines, and the phone cannot read the code.
+const SEAMS = 'Gaps between rows? Use --qr-window, or set line spacing to 1.0.';
 const atChunk = (rec, c) => { const fr = frames(rec, c); return { fr, version: qrVersion(fr) }; };
 export function fitFrames(rec, cols, rows) {
   let f;
-  for (const c of CHUNKS) { f = atChunk(rec, c); const side = 17 + 4 * f.version + 6; if (Math.ceil(side / 2) + 2 <= rows && side <= cols) break; }
+  for (const c of CHUNKS) { f = atChunk(rec, c); const side = 17 + 4 * f.version + 6; if (Math.ceil(side / 2) + FOOT <= rows && side <= cols) break; }
   return f;
 }
 // Animated QR. start() returns a stop function. Line wrap is off while it runs and every line is cleared to its
@@ -392,9 +397,9 @@ function animate(rec, o, footer) {
   out.write('\x1b[?25l\x1b[?7l\x1b[2J');
   const draw = () => {
     const cols = out.columns || 80; const rows = out.rows || 24;
-    const qr = codes[i]; const fits = qr.length + 2 <= rows;
-    const foot = [`${rec.id}   frame ${String(i + 1).padStart(String(fr.length).length)} of ${fr.length}`, footer].map((l) => ' ' + l.slice(0, cols - 2));
-    out.write('\x1b[H' + (fits ? qr : qr.slice(0, rows - 3)).map((l) => l + '\x1b[K').join('\n') + '\n' + foot.map((l) => l + '\x1b[K').join('\n') + (fits ? '' : '\n make this window taller or the text smaller: the code is cut off\x1b[K') + '\x1b[J');
+    const qr = codes[i]; const fits = qr.length + FOOT <= rows;
+    const foot = [`${rec.id}   frame ${String(i + 1).padStart(String(fr.length).length)} of ${fr.length}`, footer, SEAMS].map((l) => ' ' + l.slice(0, cols - 2));
+    out.write('\x1b[H' + (fits ? qr : qr.slice(0, rows - FOOT - 1)).map((l) => l + '\x1b[K').join('\n') + '\n' + foot.map((l) => l + '\x1b[K').join('\n') + (fits ? '' : '\n make this window taller or the text smaller: the code is cut off\x1b[K') + '\x1b[J');
     i = (i + 1) % fr.length;
   };
   draw(); const timer = setInterval(draw, ms);
@@ -756,7 +761,9 @@ Typed data and Safe messages go with the message hash for the Trezor to show; a 
 signer, at stage or at sign (default --ledger):  --ledger | --trezor  [--path "m/44'/60'/1'/0/0" | --mnemonic-index n]
    --mnemonic-index n is m/44'/60'/n'/0/0 on a Ledger (Ledger Live account n+1), m/44'/60'/0'/0/n on a Trezor (Trezor Suite "Ethereum #n+1")
    --account <name> | --keystore <file>  [--password-file f]     --aws | --gcp | --turnkey     --interactive
-   Only a hardware wallet gives a second screen to compare with the phone. Raw keys and seed phrases on the command line are refused.`;
+   Only a hardware wallet gives a second screen to compare with the phone. Raw keys and seed phrases on the command line are refused.
+
+QR in the terminal with white gaps between rows: set the terminal's line spacing to 1.0, or use --qr-window.`;
 const [cmd, ...rest] = process.argv.slice(2);
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('csign')) {
   const o = parse(rest);
