@@ -50,7 +50,9 @@ export const CHAINS = {
 const chainNames = (test) => Object.keys(CHAINS).filter((k) => !CHAINS[k].testnet === !test).join(', ');
 const Z = '0x0000000000000000000000000000000000000000';
 const MSCO = ['0x9641d764fc13c8B624c04430C7356C1C7C8102e2', '0xA83c336B20401Af773B6219BA5027174338D1836'].map((a) => a.toLowerCase());
-const stop = (m) => { console.error('STOP: ' + m); process.exit(1); };
+// SAFE_API_KEY: see "Safe's transaction service" below. It is never printed: a message that somehow holds it has it blanked out.
+const SAFE_KEY = process.env.SAFE_API_KEY || '';
+const stop = (m) => { console.error('STOP: ' + (SAFE_KEY ? String(m).split(SAFE_KEY).join('<SAFE_API_KEY>') : m)); process.exit(1); };
 const cast = (...a) => { try { return execFileSync('cast', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (e) { throw new Error((e.stderr || e.message).toString().trim().split('\n').slice(-3).join(' ')); } };
 const lc = (s) => s.toLowerCase();
 const first = (s) => s.split(/\s+/)[0];
@@ -99,7 +101,8 @@ function chainFrom(o, name) {
   if (o['safe-service']) c.safeUrl = String(o['safe-service']).replace(/\/+$/, '');
   for (const u of c.rpc) if (cast('chain-id', '--rpc-url', u) !== String(c.id)) stop(`the node at ${u} is not on chain ${c.id}`);
   if (c.safeUrl) {
-    let id = null; try { id = JSON.parse(execFileSync('curl', ['-sf', '-m', '20', `${c.safeUrl}/api/v1/about/ethereum-rpc/`], { encoding: 'utf8' })).chain_id; } catch { /* checked below */ }
+    const about = `${c.safeUrl}/api/v1/about/ethereum-rpc/`; const g = safeGet(about); if (g.code === '429') stop(`the Safe service at ${c.safeUrl} answered HTTP 429, too many requests. ${tooMany(about)}`);
+    let id = null; try { if (/^2/.test(g.code)) id = JSON.parse(g.body).chain_id; } catch { /* checked below */ }
     if (id !== c.id) stop(`the Safe service at ${c.safeUrl} does not say it is on chain ${c.id}${id === null ? ' (no answer from /api/v1/about/ethereum-rpc/)' : ` (it says ${id})`}`);
   }
   return c;
@@ -108,6 +111,36 @@ function chainFrom(o, name) {
 const chainOfRec = (rec) => (rec.local.node ? { ...(CHAINS[rec.local.chain] || { maxFee: null, tip: null, safe: null }), ...rec.local.node } : chainOf(rec.local.chain));
 const nodeOf = (c) => (c.safeUrl || !CHAINS[c.key] || c.rpc !== CHAINS[c.key].rpc ? { id: c.id, rpc: c.rpc, ...(c.safeUrl ? { safeUrl: c.safeUrl } : {}) } : undefined);
 const safeApi = (c) => c.safeUrl || (c.safe ? `https://api.safe.global/tx-service/${c.safe}` : null);
+// ---------- Safe's transaction service ----------
+// Safe's service limits requests made without an API key (HTTP 429). With SAFE_API_KEY set, every request to it
+// carries "Authorization: Bearer <key>". curl reads that header from its standard input (-H @-), so the key is never
+// on a command line, where any user of the machine can read it (ps). csign does not print or store it.
+// It goes to Safe's own service (https://api.safe.global) only: a --safe-service elsewhere gets it only when its host
+// (host or host:port) is named in SAFE_API_KEY_HOSTS, comma-separated, so a key Safe issued is not handed to a
+// service someone else runs by accident.
+export function keyFor(url, key = SAFE_KEY, hosts = process.env.SAFE_API_KEY_HOSTS) {
+  if (!key) return false; let u; try { u = new URL(url); } catch { return false; }
+  if (u.host === 'api.safe.global') return u.protocol === 'https:';
+  return String(hosts || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean).includes(u.host);
+}
+// curl to Safe's service; the address is the last argument.
+function safeCurl(args) {
+  if (!keyFor(args[args.length - 1])) return spawnSync('curl', args, { encoding: 'utf8' });
+  if (!/^[\x21-\x7e]+$/.test(SAFE_KEY)) stop('SAFE_API_KEY holds characters an HTTP header cannot carry (spaces, line breaks or others); the key is not shown here');
+  return spawnSync('curl', ['-H', '@-', ...args], { encoding: 'utf8', input: `Authorization: Bearer ${SAFE_KEY}\n` });
+}
+// A read: the status ('000' when nothing came back) and the answer.
+function safeGet(url) {
+  const out = safeCurl(['-s', '-m', '20', '-w', '\n%{http_code}', url]).stdout || ''; const k = out.lastIndexOf('\n');
+  return { code: out.slice(k + 1) || '000', body: k < 0 ? '' : out.slice(0, k) };
+}
+// What to say when the service answers 429, too many requests.
+export function tooMany(url, key = SAFE_KEY, hosts = process.env.SAFE_API_KEY_HOSTS) {
+  const host = new URL(url).host; const other = host === 'api.safe.global' ? '' : ` It goes to a service at ${host} only if SAFE_API_KEY_HOSTS names that host.`;
+  if (!key) return `Safe's service limits requests made without an API key. Get a key from Safe's developer portal (https://developer.safe.global) and give it to csign in the SAFE_API_KEY environment variable (see the README); csign never prints or stores it.${other}`;
+  if (keyFor(url, key, hosts)) return "Safe's service refused the request although it carried the API key from SAFE_API_KEY: the key's quota is used up, or the key is not accepted. The key is not shown here.";
+  return `the API key in SAFE_API_KEY was not sent: ${host} is not Safe's own service (https://api.safe.global). To send the key there as well, name that host in SAFE_API_KEY_HOSTS.`;
+}
 function checksummed(a, what) { if (!/^0x[0-9a-fA-F]{40}$/.test(a || '')) stop(`${what} is not an address`); if (cast('to-check-sum-address', a) !== a) stop(`${what} is not in checksum form: ${a}`); return a; }
 function onAllNodes(c, fn) { const r = c.rpc.map(fn); if (r.some((x) => x !== r[0])) stop('nodes disagree: ' + r.join(' / ')); return r[0]; }
 const file = (id) => join(DIR, id + '.json');
@@ -207,7 +240,9 @@ function cmdStage(o, next = true) {
     const c = chainFrom(o, o.chain); if (!safeApi(c)) stop('no Safe service configured for that chain (--safe-service <url> gives one)');
     const h = o._[1]; if (!/^0x[0-9a-fA-F]{64}$/.test(h || '')) stop('give the Safe transaction hash');
     const from = checksummed(o.from, '--from');
-    const t = JSON.parse(execFileSync('curl', ['-sf', '-m', '20', `${safeApi(c)}/api/v1/multisig-transactions/${h}/`], { encoding: 'utf8' }));
+    const url = `${safeApi(c)}/api/v1/multisig-transactions/${h}/`; const g = safeGet(url);
+    if (!/^2/.test(g.code)) stop(`Safe's service answered HTTP ${g.code === '000' ? 'nothing' : g.code} for ${url}${g.code === '429' ? '. ' + tooMany(url) : ''}`);
+    const t = JSON.parse(g.body);
     if (t.isExecuted) stop('Safe\'s service says it is already executed');
     const safe = cast('to-check-sum-address', t.safe); const rpc = c.rpc[0];
     const sNonce = onAllNodes(c, (u) => first(cast('call', '--rpc-url', u, safe, 'nonce()(uint256)')));
@@ -687,10 +722,12 @@ function cmdPublish(o) {
     if (!rec.signed) stop('not signed yet'); const c = chainOfRec(rec);
     if (!safeApi(c)) stop(`Safe's service does not cover ${rec.local.chain}, so the signature was not posted. It is in ${rec.local.signatureFile}.`);
     const api = `${safeApi(c)}/api`;
-    const head = spawnSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '-m', '20', `${api}/v1/messages/${rec.hash}/`], { encoding: 'utf8' }).stdout;
+    const kept = `The signature is kept in ${rec.local.signatureFile}: \`csign publish ${rec.id}\` tries again.`;
+    const head = safeCurl(['-s', '-o', '/dev/null', '-w', '%{http_code}', '-m', '20', `${api}/v1/messages/${rec.hash}/`]).stdout;
+    if (head === '429') stop(`Safe's service answered HTTP 429, too many requests. ${tooMany(api)}\n${kept}`);
     const q = safeMessageRequest(api, rec, head === '200');
-    const r = spawnSync('curl', ['-s', '-m', '30', '-o', '/dev/stderr', '-w', '%{http_code}', '-X', 'POST', '-H', 'content-type: application/json', '--data', JSON.stringify(q.body), q.url], { encoding: 'utf8' });
-    if (r.stdout !== '201') stop(`Safe's service answered HTTP ${r.stdout || 'nothing'}: ${(r.stderr || '').slice(0, 400)}\nThe signature is kept in ${rec.local.signatureFile}: \`csign publish ${rec.id}\` tries again.`);
+    const r = safeCurl(['-s', '-m', '30', '-o', '/dev/stderr', '-w', '%{http_code}', '-X', 'POST', '-H', 'content-type: application/json', '--data', JSON.stringify(q.body), q.url]);
+    if (r.stdout !== '201') stop(`Safe's service answered HTTP ${r.stdout || 'nothing'}: ${(r.stderr || '').slice(0, 400)}\n${r.stdout === '429' ? tooMany(q.url) + '\n' : ''}${kept}`);
     console.log(head === '200' ? 'signature added to the Safe message' : 'Safe message created with this signature'); rec.published = { at: new Date().toISOString() }; save(rec); return;
   }
   const c = chainOfRec(rec); const rpc = c.rpc[0];
@@ -707,12 +744,13 @@ function cmdPublish(o) {
     const kept = `The signature is kept: \`csign publish ${rec.id}\` tries again.`;
     if (!safeApi(c)) stop(`Safe's service does not cover ${rec.local.chain}, so the signature was not posted. It is kept under ${rec.id}.`);
     const s = b.safeTx; const api = `${safeApi(c)}/api`;
-    const head = spawnSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', '-m', '20', `${api}/v1/multisig-transactions/${rec.hash}/`], { encoding: 'utf8' }).stdout;
-    const post = (url, body) => spawnSync('curl', ['-s', '-m', '30', '-o', '/dev/stderr', '-w', '%{http_code}', '-X', 'POST', '-H', 'content-type: application/json', '--data', JSON.stringify(body), url], { encoding: 'utf8' });
+    const head = safeCurl(['-s', '-o', '/dev/null', '-w', '%{http_code}', '-m', '20', `${api}/v1/multisig-transactions/${rec.hash}/`]).stdout;
+    if (head === '429') stop(`Safe's service answered HTTP 429, too many requests. ${tooMany(api)}\n${kept}`);
+    const post = (url, body) => safeCurl(['-s', '-m', '30', '-o', '/dev/stderr', '-w', '%{http_code}', '-X', 'POST', '-H', 'content-type: application/json', '--data', JSON.stringify(body), url]);
     const r = head === '200' ? post(`${api}/v1/multisig-transactions/${rec.hash}/confirmations/`, { signature: rec.signed })
       : post(`${api}/v2/safes/${b.safe}/multisig-transactions/`, { safe: b.safe, to: s.to, value: s.value, data: s.data === '0x' ? null : s.data, operation: s.operation, gasToken: s.gasToken,
         safeTxGas: Number(s.safeTxGas), baseGas: Number(s.baseGas), gasPrice: s.gasPrice, refundReceiver: s.refundReceiver, nonce: Number(s.nonce), contractTransactionHash: rec.hash, sender: b.signer, signature: rec.signed });
-    if (r.stdout !== '201') stop(`Safe's service answered HTTP ${r.stdout || 'nothing'}: ${(r.stderr || '').slice(0, 400)}\n${kept}`);
+    if (r.stdout !== '201') stop(`Safe's service answered HTTP ${r.stdout || 'nothing'}: ${(r.stderr || '').slice(0, 400)}\n${r.stdout === '429' ? tooMany(api) + '\n' : ''}${kept}`);
     console.log(head === '200' ? 'signature added to the queued transaction' : 'transaction proposed with this signature'); rec.published = { at: new Date().toISOString() }; save(rec);
   }
 }
@@ -763,6 +801,8 @@ signer, at stage or at sign (default --ledger):  --ledger | --trezor  [--path "m
    --account <name> | --keystore <file>  [--password-file f]     --aws | --gcp | --turnkey     --interactive
    Only a hardware wallet gives a second screen to compare with the phone. Raw keys and seed phrases on the command line are refused.
 
+Safe's transaction service limits requests without an API key (HTTP 429). SAFE_API_KEY=<key> sends one with every request to it
+   (https://api.safe.global only; SAFE_API_KEY_HOSTS=<host>[,..] adds the hosts of a --safe-service). csign never prints or stores it.
 QR in the terminal with white gaps between rows: set the terminal's line spacing to 1.0, or use --qr-window.`;
 const [cmd, ...rest] = process.argv.slice(2);
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('csign')) {
