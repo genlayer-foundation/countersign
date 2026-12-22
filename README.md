@@ -63,6 +63,21 @@ csign stage tx --chain 1101 --rpc-url https://… --from 0x… --to 0x…    # a
 csign stage tx --chain polygon --legacy --from 0x… --to 0x…            # a legacy (type 0) transaction
 ```
 
+### Safe's API key
+
+Safe's transaction service limits requests made without an API key; past the limit it answers HTTP 429 and `csign` stops with a message saying so. `csign` reads Safe's service when it stages a `safe-exec`, when it checks a `--safe-service`, and when it posts an owner's signature or a Safe message (`csign sign`, `csign publish`). A key is optional: get one from Safe's developer portal (https://developer.safe.global) and give it in the `SAFE_API_KEY` environment variable for the commands that need it.
+
+```
+SAFE_API_KEY=… csign publish <id>
+SAFE_API_KEY="$(security find-generic-password -s safe-api-key -a safe-api-key -w)" csign publish <id>   # macOS, key kept in the keychain
+```
+
+With the variable set, every request to Safe's service carries `Authorization: Bearer <key>`. `curl` gets that header on its standard input, so the key never appears on a command line (where other users of the machine could read it with `ps`); `csign` does not print it, log it, or write it into a bundle, record or signature file. It is sent only to `https://api.safe.global`. A `--safe-service` on another host does not get it, since that may not be Safe's; to send it there too, name the host (`host` or `host:port`) in `SAFE_API_KEY_HOSTS`, comma-separated. Without the variable nothing changes. The first form above leaves the key in your shell history; the keychain form does not.
+
+### The QR in a terminal
+
+The terminal QR draws two rows of the code in each line of text. If the terminal's line spacing is above 1.0, or its font draws block characters shorter than the line, white gaps appear between the lines and the phone cannot read the code (or reads only some frames). Set the line spacing to 1.0, or use `--qr-window`, which shows the same frames as a page in a window. The footer under the code says this too.
+
 ### Running csign from an agent or script
 
 An agent runs `csign stage …` and then `csign sign <id>`. With no terminal on screen, `csign sign` does not draw the QR in its output: it writes the same frames into one page, opens it in a window (`open`, `xdg-open` or `start`) and prints the page's path, so an agent can also show it in its own browser. The page is a single offline file in a private temporary folder; its content policy lets it load nothing, and it is deleted when signing ends, fails or is cancelled. `--qr-window` asks for the window from a terminal too; `COUNTERSIGN_OPENER=<program>` opens it with another program, and `COUNTERSIGN_OPENER=` (empty) only prints the path.
@@ -180,6 +195,8 @@ Run by hand (11 and 14 Dec 2026): Safe owner signatures posted to Safe's service
 Typed data (`npm test`): the EIP-712 example, a message with nested lists and structs, and a Safe delegate registration hash the same in the CLI, the verifier, viem and `cast` (through a throwaway key made for the run); malformed files and bundles are refused by both sides; `csign stage typed-data` and `csign sign` run end to end with a throwaway keystore. Not yet signed on a hardware wallet.
 
 Messages and Safe messages (`npm test`): EIP-191 hashes agree in the CLI, the verifier and viem, including text that starts with `0x` and bytes that are not text, and `csign sign` signs exactly the staged bytes (throwaway keystore). The Safe message hash equals what two real Safes (1.3.0 and 1.5.0 on Ethereum) return from `getMessageHash`. The requests to Safe's service are built and checked in the tests, never sent; posting has not been run. Permits are recognised from fixed examples, not yet from a real dapp's request.
+
+Safe's API key (`npm test`, with a stand-in Safe service on this machine and a stand-in `curl` that records its arguments): without `SAFE_API_KEY` no request carries an Authorization header; with it, the reads and posts of `csign publish` (transaction and Safe message) and of `csign stage safe-exec` (the `--safe-service` chain check and the transaction read) all carry it, the key is in no `curl` argument, no output and no record; a `--safe-service` host not named in `SAFE_API_KEY_HOSTS` does not get it; an HTTP 429 gives the message about the key in each case. Not yet sent to Safe's own service with a real key.
 
 Not yet tested: `csign stage safe-exec` on a chain Safe's service does not cover.
 

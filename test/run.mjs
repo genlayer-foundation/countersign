@@ -371,8 +371,9 @@ function unreachable(html, src) {
     ok(sizes.size === 1 && whole && Math.max(...lens) - Math.min(...lens) <= 1 && Math.max(...lens) <= 360, `${fr.length} frame(s): one size (QR version ${v}), parts of ${Math.min(...lens)}-${Math.max(...lens)} characters, all read back`);
   }
 }
-// Without --chunk the code is sized to the window: on a 24-line, 80-column terminal it fits with the two footer
-// lines, a large window keeps the largest frames, and every frame is drawn in exact white and black.
+// Without --chunk the code is sized to the window: on a 24-line, 80-column terminal it fits with the three footer
+// lines, a large window keeps the largest frames, and every frame is drawn in exact white and black. The terminal's
+// footer carries the hint for seams between rows; the window page, drawn as SVG, has no seams and no hint.
 {
   console.log('\nQR fits the window');
   const { fitFrames, frames, qrText } = await import('../cli/csign.mjs');
@@ -380,10 +381,19 @@ function unreachable(html, src) {
     const rec = { bundle: { kind: 'tx', data: '0x' + Array.from({ length: Math.ceil(bytes / 64) }, (_, k) => createHash('sha512').update(`fit:${bytes}:${k}`).digest('hex')).join('').slice(0, bytes * 2) } };
     const small = fitFrames(rec, 80, 24); const pic = qrText(small.fr[0], 3, small.version).split('\n');
     const big = fitFrames(rec, 200, 80);
-    ok(pic.length + 2 <= 24 && pic.every((l) => l.replace(/\x1b\[[0-9;]*m/g, '').length <= 80) && big.fr.length === frames(rec, 360).length,
+    ok(pic.length + 3 <= 24 && pic.every((l) => l.replace(/\x1b\[[0-9;]*m/g, '').length <= 80) && big.fr.length === frames(rec, 360).length,
       `${bytes} bytes: ${small.fr.length} frame(s) of ${pic.length} lines in a 24-line window, ${big.fr.length} in a large one`);
     ok(pic.every((l) => l.startsWith('\x1b[48;5;231m\x1b[38;5;16m')), `${bytes} bytes: drawn in exact white and black, not theme colours`);
   }
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { spawn } = await import('node:child_process'); const { qrHtml } = await import('../cli/csign.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'cs-home-')); mkdirSync(join(home, 'bundles')); const rec = { id: 'abcdef012345', bundle: { v: 1, kind: 'tx', data: '0x00' } };
+  writeFileSync(join(home, 'bundles', rec.id + '.json'), JSON.stringify(rec));
+  const ch = spawn(process.execPath, [fileURLToPath(new URL('../cli/csign.mjs', import.meta.url)), 'show', rec.id], { env: { ...process.env, COUNTERSIGN_HOME: home } });
+  let shown = ''; ch.stdout.on('data', (d) => (shown += d)); const ended = new Promise((res) => ch.on('exit', res));
+  for (let i = 0; i < 50 && !/frame 1 of/.test(shown); i++) await new Promise((res) => setTimeout(res, 100));
+  ch.kill('SIGINT'); await ended;
+  ok(/frame 1 of 1[^\n]*\n[^\n]*any key to stop[^\n]*\n Gaps between rows\? Use --qr-window, or set line spacing to 1\.0\./.test(shown.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')), 'the terminal QR footer says what to do about gaps between rows');
+  ok(!/Gaps between rows/.test(qrHtml(rec, {}, 'footer')), 'the window page does not carry that hint');
 }
 // EIP-712 typed data. Three implementations must agree: the CLI's (cli/typed.mjs, keccak from cast), the verifier's
 // (core.js) and cast's own, which is reached by signing with a throwaway key made here and checking the signature
@@ -1010,6 +1020,85 @@ else process.exit(2);
     const ks = spawnSync(process.execPath, [csign, 'sign', rec.id, '--keystore', join(work, 'no-such-keystore'), '--no-publish'], { encoding: 'utf8', env: { ...process.env, COUNTERSIGN_HOME: home } });
     ok(ks.status === 1 && /no device screen to confirm on, and there is no terminal here/.test(ks.stderr) && new RegExp(`csign sign ${rec.id}\` yourself in a terminal`).test(ks.stderr) && !/QR window/.test(ks.stdout) && !JSON.parse(readFileSync(join(home, 'bundles', rec.id + '.json'), 'utf8')).signed, 'a keystore signer without a terminal is refused before signing, told to run csign sign in a terminal');
   }
+}
+// Safe's service with an API key. A local stand-in service records what reaches it; a stand-in curl on the PATH
+// records its arguments (what `ps` would show) and hands over to the real curl. Nothing goes to Safe's service.
+// The key is made up for the run.
+{
+  console.log('\nSafe service API key');
+  const http = await import('node:http'); const { spawn } = await import('node:child_process');
+  const { mkdtempSync, mkdirSync, writeFileSync, readdirSync: ls, chmodSync } = await import('node:fs'); const { tmpdir } = await import('node:os');
+  const { keyFor, tooMany } = await import('../cli/csign.mjs');
+  ok(keyFor('https://api.safe.global/tx-service/eth/api/v1/x/', 'k', '') && !keyFor('http://api.safe.global/tx-service/eth/api', 'k', '') && !keyFor('https://api.safe.global.evil.example/x', 'k', '') && !keyFor('https://safe.example/x', 'k', '') && keyFor('https://safe.example/x', 'k', ' other.example, safe.example ') && !keyFor('https://api.safe.global/x', '', ''),
+    "the key goes to https://api.safe.global, and to another host only when SAFE_API_KEY_HOSTS names it");
+  ok(/SAFE_API_KEY/.test(tooMany('https://api.safe.global/x', '', '')) && /developer\.safe\.global/.test(tooMany('https://api.safe.global/x', '', '')) && /quota/.test(tooMany('https://api.safe.global/x', 'k', '')) && /SAFE_API_KEY_HOSTS/.test(tooMany('http://127.0.0.1:1/x', 'k', '')), 'the 429 messages: how to give a key, a key used up, a key not sent');
+  let mode = 'ok'; const seen = [];
+  const srv = http.createServer((q, r) => {
+    let body = ''; q.on('data', (d) => (body += d)); q.on('end', () => {
+      const send = (code, v) => { r.writeHead(code, { 'content-type': 'application/json' }); r.end(JSON.stringify(v)); };
+      if (q.url === '/rpc') return send(200, { jsonrpc: '2.0', id: JSON.parse(body).id, result: '0x7a69' }); // cast chain-id: 31337
+      seen.push({ method: q.method, url: q.url, auth: q.headers.authorization ?? null, body });
+      if (mode === '429' && !q.url.endsWith('/about/ethereum-rpc/')) return send(429, { error_msg: 'Monthly quota exceeded' });
+      if (q.url === '/svc/api/v1/about/ethereum-rpc/') return send(200, { chain_id: 31337 });
+      if (q.method === 'GET') return send(404, { detail: 'Not found.' });
+      return send(201, {});
+    });
+  });
+  await new Promise((res) => srv.listen(0, '127.0.0.1', res)); const host = `127.0.0.1:${srv.address().port}`; const base = `http://${host}`;
+  const work = mkdtempSync(join(tmpdir(), 'cs-key-')); const bin = join(work, 'bin'); mkdirSync(bin); const argv = join(work, 'curl-argv');
+  const realCurl = execFileSync('sh', ['-c', 'command -v curl'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(bin, 'curl'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${argv}"\nexec "${realCurl}" "$@"\n`); chmodSync(join(bin, 'curl'), 0o755);
+  const home = mkdtempSync(join(tmpdir(), 'cs-home-')); mkdirSync(join(home, 'bundles'));
+  const KEY = 'csign-test-key-' + createHash('sha256').update(String(Math.random())).digest('hex').slice(0, 24);
+  const node = { id: 31337, rpc: [], safeUrl: `${base}/svc` }; const Z = '0x0000000000000000000000000000000000000000';
+  const safe = '0x52908400098527886E0F7030069857D2E4169EE7', signer = '0x000000000000000000000000000000000000dEaD';
+  const recs = {
+    tx: { id: '111111111111', hash: '0x' + '11'.repeat(32), signed: '0x' + 'ab'.repeat(65), bundle: { v: 1, kind: 'safe-sign', chainId: 31337, safe, signer, safeTx: { to: signer, value: '0', data: '0x', operation: 0, safeTxGas: '0', baseGas: '0', gasPrice: '0', gasToken: Z, refundReceiver: Z, nonce: '5' } }, local: { chain: '31337', node, wallet: {} } },
+    msg: { id: '222222222222', hash: '0x' + '22'.repeat(32), signed: '0x' + 'cd'.repeat(65), bundle: { v: 1, kind: 'safe-message', chainId: 31337, safe, signer, message: '0x' + Buffer.from('hi').toString('hex') }, local: { chain: '31337', node, wallet: {}, signatureFile: join(home, 'bundles', '222222222222.signature') } },
+  };
+  const csign = (env, ...a) => new Promise((res) => {
+    const ch = spawn(process.execPath, [fileURLToPath(new URL('../cli/csign.mjs', import.meta.url)), ...a], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, COUNTERSIGN_HOME: home, SAFE_API_KEY: '', SAFE_API_KEY_HOSTS: '', ...env } });
+    let stdout = '', stderr = ''; ch.stdout.on('data', (d) => (stdout += d)); ch.stderr.on('data', (d) => (stderr += d)); ch.on('close', (status) => res({ status, stdout, stderr }));
+  });
+  const run = async (env, ...a) => { seen.length = 0; writeFileSync(argv, ''); for (const r of Object.values(recs)) writeFileSync(join(home, 'bundles', r.id + '.json'), JSON.stringify(r)); const r = await csign(env, ...a); return { ...r, seen: [...seen], argv: readFileSync(argv, 'utf8') }; };
+  const leaks = (r) => [r.stdout, r.stderr, r.argv, ...ls(join(home, 'bundles')).map((f) => readFileSync(join(home, 'bundles', f), 'utf8'))].some((t) => t.includes(KEY));
+  const withKey = { SAFE_API_KEY: KEY, SAFE_API_KEY_HOSTS: host };
+  const hash = '0x' + '33'.repeat(32); const exec = ['stage', 'safe-exec', '--chain', '31337', '--rpc-url', `${base}/rpc`, '--safe-service', `${base}/svc`, '--from', signer, hash];
+
+  // No key: requests as before, no Authorization header.
+  let r = await run({}, 'publish', recs.tx.id);
+  ok(r.status === 0 && /transaction proposed/.test(r.stdout) && r.seen.length === 2 && r.seen.every((x) => x.auth === null) && !/-H @-/.test(r.argv), 'without SAFE_API_KEY: publish reads and posts with no Authorization header' + (r.status ? ': ' + r.stderr.trim() : ''));
+  // A key, but the host is not named: not sent to a service that is not Safe's.
+  r = await run({ SAFE_API_KEY: KEY }, 'publish', recs.tx.id);
+  ok(r.status === 0 && r.seen.length === 2 && r.seen.every((x) => x.auth === null) && !leaks(r), 'with SAFE_API_KEY, a --safe-service on another host does not get the key');
+  // A key for this host: every request carries it, from stdin; it is in no argument, output or file.
+  r = await run(withKey, 'publish', recs.tx.id);
+  ok(r.status === 0 && r.seen.length === 2 && r.seen.every((x) => x.auth === `Bearer ${KEY}`) && r.argv.split('\n').filter(Boolean).every((l) => l.startsWith('-H @- ')), 'with the key: the read and the post of csign publish carry Authorization: Bearer <key>, given to curl on stdin');
+  ok(!leaks(r), 'the key is in no curl argument, no output and no record');
+  const signedTx = JSON.parse(readFileSync(join(home, 'bundles', recs.tx.id + '.json'), 'utf8'));
+  ok(!!signedTx.published && !JSON.stringify(signedTx).includes(KEY), 'the published record is written without the key');
+  r = await run(withKey, 'publish', recs.msg.id);
+  ok(r.status === 0 && /Safe message created/.test(r.stdout) && r.seen.length === 2 && r.seen.every((x) => x.auth === `Bearer ${KEY}`) && r.seen[1].url === `/svc/api/v1/safes/${safe}/messages/` && !leaks(r), 'a Safe message: the read and the post carry the key');
+  r = await run(withKey, ...exec);
+  ok(r.status === 1 && r.seen.map((x) => x.url).join(' ') === `/svc/api/v1/about/ethereum-rpc/ /svc/api/v1/multisig-transactions/${hash}/` && r.seen.every((x) => x.auth === `Bearer ${KEY}`) && /answered HTTP 404/.test(r.stderr) && !leaks(r), 'stage safe-exec: the chain check and the read of the transaction carry the key');
+  r = await run({}, ...exec);
+  ok(r.status === 1 && r.seen.length === 2 && r.seen.every((x) => x.auth === null) && /answered HTTP 404/.test(r.stderr) && !/SAFE_API_KEY/.test(r.stderr), 'stage safe-exec without the key: no header, and a 404 says nothing about keys');
+  // 429.
+  mode = '429';
+  r = await run({}, 'publish', recs.tx.id);
+  ok(r.status === 1 && /HTTP 429/.test(r.stderr) && /SAFE_API_KEY environment variable/.test(r.stderr) && /developer\.safe\.global/.test(r.stderr) && /csign publish 111111111111/.test(r.stderr) && r.seen.length === 1, 'HTTP 429 without a key: STOP says a Safe API key can be given in SAFE_API_KEY, and the signature is kept');
+  r = await run({}, 'publish', recs.msg.id);
+  ok(r.status === 1 && /SAFE_API_KEY environment variable/.test(r.stderr) && /csign publish 222222222222/.test(r.stderr), 'the same for a Safe message');
+  r = await run({}, ...exec);
+  ok(r.status === 1 && /HTTP 429/.test(r.stderr) && /SAFE_API_KEY environment variable/.test(r.stderr), 'the same for stage safe-exec');
+  r = await run(withKey, 'publish', recs.tx.id);
+  ok(r.status === 1 && /quota is used up, or the key is not accepted/.test(r.stderr) && !leaks(r), 'HTTP 429 with a key: STOP says the key is used up or refused, without showing it');
+  r = await run({ SAFE_API_KEY: KEY }, 'publish', recs.tx.id);
+  ok(r.status === 1 && /was not sent/.test(r.stderr) && /SAFE_API_KEY_HOSTS/.test(r.stderr) && !leaks(r), 'HTTP 429 with a key not sent to this host: STOP says why');
+  mode = 'ok';
+  r = await run({ SAFE_API_KEY: 'two words', SAFE_API_KEY_HOSTS: host }, 'publish', recs.tx.id);
+  ok(r.status === 1 && /cannot carry/.test(r.stderr) && !r.stderr.includes('two words') && r.seen.length === 0, 'a key with a space or line break is refused before any request, and not shown');
+  srv.close();
 }
 if (unread) console.log(`\n${unread} read${unread === 1 ? '' : 's'} got no answer from any public node. Those failures come from the network: run the tests again.`);
 console.log(`\n${pass} passed, ${fail} failed`);

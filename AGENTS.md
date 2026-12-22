@@ -57,6 +57,7 @@ Only a hardware wallet has its own screen to compare with the phone. With any ot
 
 ## Rules
 
+- Safe's service limits requests made without an API key. If `csign` stops with HTTP 429 from it, tell the person they can give a Safe API key in `SAFE_API_KEY` (README, "Safe's API key"). Never ask for the key in chat, print it, or write it into a file or message; the README's keychain form passes it to `csign` without showing it.
 - A staged bundle goes stale: the nonce is fixed. If the sender sends anything else first, stage again.
 - One device per signing. If two Ledgers are plugged in, name which one in your message.
 - Safe transactions executed from a non-owner key are safer than from an owner key; `stage safe-exec` notes when the sender is an owner.
